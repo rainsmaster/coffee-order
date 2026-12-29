@@ -128,6 +128,30 @@ describe('대표별 실시간 장바구니', () => {
     expect(screen.getByText('미반영 1건', { exact: false })).toBeInTheDocument();
   });
 
+  test('총액에 퍼스널 옵션 금액을 수량만큼 더한다', async () => {
+    repAPI.repGetCart.mockResolvedValue([
+      { cartNo: 'c1', cartDtlNo: '1', menuCd: 'm1', menuNm: '카페 라떼', qty: 2, price: 5200, cstmAmt: 1600 },
+      { cartNo: 'c1', cartDtlNo: '2', menuCd: 'm2', menuNm: '얼그레이', qty: 1, price: 4900, cstmAmt: 0 },
+    ]);
+    const onSummaryChange = jest.fn();
+    render(<LiveCartPanel departmentId={1} onOrderClick={jest.fn()} onSummaryChange={onSummaryChange} />);
+
+    expect(await screen.findByText(/18,500원/)).toBeInTheDocument();
+    expect(onSummaryChange).toHaveBeenLastCalledWith({ itemCount: 3, totalPrice: 18500 });
+  });
+
+  test('가격을 받지 못한 항목은 옵션 금액도 총액에 넣지 않는다', async () => {
+    repAPI.repGetCart.mockResolvedValue([
+      { cartNo: 'c1', cartDtlNo: '1', menuCd: 'm1', menuNm: '카페 라떼', qty: 2, price: null, cstmAmt: 1600 },
+      { cartNo: 'c1', cartDtlNo: '2', menuCd: 'm2', menuNm: '얼그레이', qty: 1, price: 4900, cstmAmt: 0 },
+    ]);
+    const onSummaryChange = jest.fn();
+    render(<LiveCartPanel departmentId={1} onOrderClick={jest.fn()} onSummaryChange={onSummaryChange} />);
+
+    expect(await screen.findByText('가격 확인 불가')).toBeInTheDocument();
+    expect(onSummaryChange).toHaveBeenLastCalledWith({ itemCount: 3, totalPrice: 4900 });
+  });
+
   const reflectedOrders = [
     {
       id: 1, teamName: '홍길동', menuName: '아메리칸노', twosomeMenuCode: 'A', twosomeMenuMidCd: '01',

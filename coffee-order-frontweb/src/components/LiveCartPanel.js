@@ -74,14 +74,17 @@ const LiveCartPanel = ({ departmentId, onOrderClick, orders: externalOrders, rep
     }
   }, [departmentId, onOrdersChange]);
 
+  // price와 cstmAmt(퍼스널 옵션 합계)는 모두 1개당 금액이다.
+  const totalPrice = cartItems.reduce((sum, item) => (
+    item.price > 0 ? sum + (item.price + (item.cstmAmt || 0)) * (item.qty || 0) : sum
+  ), 0);
+
   useEffect(() => {
     onSummaryChange?.({
       itemCount: cartItems.reduce((sum, item) => sum + (item.qty || 0), 0),
-      totalPrice: cartItems.some((item) => item.price > 0)
-        ? cartItems.reduce((sum, item) => sum + (item.price || 0) * (item.qty || 0), 0)
-        : 0,
+      totalPrice,
     });
-  }, [cartItems, onSummaryChange]);
+  }, [cartItems, totalPrice, onSummaryChange]);
 
   const loadStoreOpen = useCallback(async () => {
     try {
@@ -298,7 +301,7 @@ const LiveCartPanel = ({ departmentId, onOrderClick, orders: externalOrders, rep
           {isActive && (
             <div className="live-cart-heading-total">
               총 <strong>{cartItems.reduce((sum, item) => sum + (item.qty || 0), 0)}</strong>건
-              {cartItems.some((item) => item.price > 0) && <span> · {cartItems.reduce((sum, item) => sum + (item.price || 0) * (item.qty || 0), 0).toLocaleString()}원</span>}
+              {totalPrice > 0 && <span> · {totalPrice.toLocaleString()}원</span>}
             </div>
           )}
         </div>
