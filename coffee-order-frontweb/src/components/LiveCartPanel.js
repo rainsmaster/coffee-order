@@ -171,8 +171,8 @@ const LiveCartPanel = ({ departmentId, onOrderClick, orders: externalOrders, rep
     if (quantity < 1 || loading) return;
     setLoading(true);
     try {
-      const opts = item.menuOptVal ? item.menuOptVal.split(',').map((value) => value.trim()).filter(Boolean) : null;
-      const details = item.cstmAmt > 0 ? await fetchCustomDetail(item) : [];
+      // 수량 변경은 삭제 후 재담기라 0원 퍼스널 옵션도 옮겨야 한다. 조회에 실패하면 바꾸지 않는다.
+      const details = await twosomeStoreAPI.getCartCustomList(item.cartNo, item.cartDtlNo, selectedRep.id) || [];
       const cstmInfo = details.map((detail, index) => ({
         CSTM_NUM: index, MENU_CD: item.menuCd, SET_MENU_YN: 'N',
         CSTM_GRP_CD: detail.grpCd || '', TYPE_ADD_CD: detail.typeAddCd || '',
@@ -181,10 +181,11 @@ const LiveCartPanel = ({ departmentId, onOrderClick, orders: externalOrders, rep
         CSTM_ORD_AMT: detail.cnt > 1 ? Math.round((detail.price || 0) / detail.cnt) : (detail.price || 0),
         CSTM_DEPOSIT: 0,
       }));
-      await repAPI.repAdjustCartItemQty(item.cartNo, item.cartDtlNo, item.menuCd, quantity, opts, cstmInfo, selectedRep.id);
+      await repAPI.repAdjustCartItemQty(item.cartNo, item.cartDtlNo, quantity, cstmInfo, selectedRep.id);
       await loadCart(selectedRep);
     } catch (err) {
-      showAlert('수량 변경에 실패했습니다. 장바구니를 새로고침해주세요.');
+      showAlert(`수량 변경에 실패했습니다. ${err.detail || '실제 장바구니 수량을 확인해주세요.'}`);
+      await loadCart(selectedRep); // 삭제까지만 됐을 수 있어 실제 수량을 다시 읽는다
     } finally {
       setLoading(false);
     }

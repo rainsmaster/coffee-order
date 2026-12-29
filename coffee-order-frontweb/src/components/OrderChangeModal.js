@@ -50,7 +50,7 @@ const OrderChangeModal = ({
           {newOrder?.option && <div className="order-box-option">{newOrder.option}</div>}
         </div>
       </div>
-      <p className="order-change-add-guide">메뉴 추가를 선택하면 기존 주문을 그대로 두고 한 건 더 저장합니다.</p>
+      <p className="order-change-add-guide">메뉴 변경을 선택하면 장바구니에 담아 둔 기존 메뉴도 뺍니다. 메뉴 추가를 선택하면 기존 주문을 그대로 두고 한 건 더 저장합니다.</p>
       <HStack gap={2} justify="end" wrap="wrap" width="100%">
         <Button label="취소" variant="secondary" onClick={onClose} isDisabled={loading} />
         <Button label="메뉴 변경" variant="secondary" onClick={() => onConfirm(existingOrder)} isDisabled={loading || !existingOrder} />

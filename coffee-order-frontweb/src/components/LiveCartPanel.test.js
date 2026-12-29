@@ -54,6 +54,39 @@ describe('대표별 실시간 장바구니', () => {
     expect(repAPI.repGetCart).toHaveBeenCalledWith(2, { signal: undefined });
   });
 
+  test('수량을 바꿀 때 0원 퍼스널 옵션도 옮기고 옵션 조회에 실패하면 바꾸지 않는다', async () => {
+    repAPI.repGetCart.mockResolvedValue([{
+      cartNo: 'c1', cartDtlNo: '1', menuCd: 'm1', menuNm: 'Americano', qty: 1, price: 4500, cstmAmt: 0,
+    }]);
+    twosomeStoreAPI.getCartCustomList
+      .mockRejectedValueOnce(new Error('조회 실패'))
+      .mockResolvedValueOnce([{ grpCd: '1001', typeAddCd: '10', cstmAddCd: '10', cnt: 1, price: 0 }]);
+    render(<LiveCartPanel departmentId={1} onOrderClick={jest.fn()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Americano 수량 늘리기' }));
+    expect(await screen.findByText('수량 변경에 실패했습니다. 실제 장바구니 수량을 확인해주세요.')).toBeInTheDocument();
+    expect(repAPI.repAdjustCartItemQty).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '확인' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Americano 수량 늘리기' }));
+    await waitFor(() => expect(repAPI.repAdjustCartItemQty).toHaveBeenCalledWith(
+      'c1', '1', 2, [expect.objectContaining({ CSTM_GRP_CD: '1001', CSTM_ADD_CD: '10', CSTM_ORD_CNT: 1 })], 1));
+  });
+
+  test('수량 변경이 실패하면 서버가 알려준 사유를 보여주고 장바구니를 다시 읽는다', async () => {
+    const line = { cartNo: 'c1', cartDtlNo: '1', menuCd: 'm1', menuNm: 'Americano', qty: 3, price: 4500 };
+    repAPI.repGetCart.mockResolvedValueOnce([line]).mockResolvedValue([]);
+    twosomeStoreAPI.getCartCustomList.mockResolvedValue([]);
+    repAPI.repAdjustCartItemQty.mockRejectedValue(Object.assign(
+      new Error('TWOSOME_INTEGRATION_ERROR'), { detail: '기존 3개를 지운 뒤 다시 담지 못했습니다.' }));
+    render(<LiveCartPanel departmentId={1} onOrderClick={jest.fn()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Americano 수량 줄이기' }));
+
+    expect(await screen.findByText('수량 변경에 실패했습니다. 기존 3개를 지운 뒤 다시 담지 못했습니다.')).toBeInTheDocument();
+    expect(await screen.findByText('현재는 홍길동의 장바구니가 비어 있습니다.')).toBeInTheDocument();
+  });
+
   test('15초마다 현재 대표 장바구니를 다시 확인한다', async () => {
     jest.useFakeTimers();
     repAPI.repGetCart.mockResolvedValue([]);

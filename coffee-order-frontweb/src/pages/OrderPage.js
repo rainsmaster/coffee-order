@@ -73,6 +73,7 @@ const OrderPage = ({ onAddTeamMember }) => {
   // 주문 통합 결과 모달 상태 (주문 저장 + 장바구니 담기)
   const [combinedResult, setCombinedResult] = useState(null); // {cartOutcome: {...}}
   const [isCombinedResultOpen, setIsCombinedResultOpen] = useState(false);
+  const [cartNotice, setCartNotice] = useState(''); // 메뉴 변경 시 기존 음료를 장바구니에서 뺀 결과
   const [isCartLoading, setIsCartLoading] = useState(false); // 주문~장바구니 통합 처리 중
 
   const [, setRepInfo] = useState(null);
@@ -207,10 +208,6 @@ const OrderPage = ({ onAddTeamMember }) => {
     }
     const [category, menus] = entry;
     const menu = menus.find((item) => item.id === order.twosomeMenuId);
-    if (menu.salesPsblQty === 0) {
-      showAlert('이전 메뉴는 현재 품절입니다. 다른 메뉴를 선택해주세요.');
-      return;
-    }
 
     setIsCartLoading(true);
     setSelectedCategory(category);
@@ -230,9 +227,17 @@ const OrderPage = ({ onAddTeamMember }) => {
     }
   };
 
+  const reorderMenu = Object.values(twosomeMenus).flat().find((menu) => menu.id === latestOrder?.twosomeMenuId);
+  const reorderNeedsOptions = needsOptionConfirmation(latestOrder, reorderMenu);
+
   const handleReorderConfirm = async () => {
     if (!latestOrder || !selectedTeam) return;
-    if (needsOptionConfirmation(latestOrder)) {
+    if (reorderMenu?.salesPsblQty === 0) {
+      setIsReorderModalOpen(false);
+      showAlert('이전 메뉴는 현재 품절입니다. 다른 메뉴를 선택해주세요.');
+      return;
+    }
+    if (reorderNeedsOptions) {
       await prepareReorderOptions(latestOrder);
       return;
     }
@@ -360,6 +365,7 @@ const OrderPage = ({ onAddTeamMember }) => {
 
   const createOrderAndMaybeCart = async (newOrderData) => {
     setIsCartLoading(true);
+    setCartNotice('');
     try {
       const createdOrder = await orderAPI.create(newOrderData);
       await prepareCartOutcome(createdOrder);
@@ -434,7 +440,7 @@ const OrderPage = ({ onAddTeamMember }) => {
           repId: rep.id,
           message: expired
             ? '대표 투썸 세션이 만료되었습니다. 다시 로그인하면 방금 주문을 담을 수 있습니다.'
-            : (err.message || '장바구니 담기 중 오류가 발생했습니다.'),
+            : (err.detail || err.message || '장바구니 담기 중 오류가 발생했습니다.'),
         },
       });
     } finally {
@@ -473,7 +479,7 @@ const OrderPage = ({ onAddTeamMember }) => {
     setIsOrderChangeModalOpen(false);
     try {
       const { newOrderData } = orderChangeData;
-      await orderAPI.update(existingOrder.id, {
+      const updated = await orderAPI.update(existingOrder.id, {
         team: { id: existingOrder.teamId },
         menuType: 'TWOSOME',
         twosomeMenu: { id: newOrderData.twosomeMenuId },
@@ -483,12 +489,16 @@ const OrderPage = ({ onAddTeamMember }) => {
         variantOpts: newOrderData.variantOpts,
         cstmInfo: newOrderData.cstmInfo,
       }, selectedDepartmentId);
+      setCartNotice(updated?.cartNotice || '');
       const freshOrders = await orderAPI.getToday(selectedDepartmentId);
       setOrders(freshOrders);
       resetOrderForm();
       await prepareCartOutcome(freshOrders.find((order) => order.id === existingOrder.id));
     } catch (err) {
-      showAlert(err.message || '주문 변경에 실패했습니다.');
+      await loadOrders(); // 처리되고 응답만 못 받았을 수 있어 실제 상태를 다시 읽는다
+      showAlert(err.status >= 400 && err.status < 500
+        ? err.message // 마감이나 이미 취소처럼 서버가 바꾸지 않고 거절한 경우
+        : '주문 변경 결과를 확인하지 못했습니다. 주문 내역과 실제 장바구니를 확인해주세요.');
     } finally {
       setIsCartLoading(false);
     }
@@ -1567,7 +1577,8 @@ const OrderPage = ({ onAddTeamMember }) => {
                 </Text>
                 {selectedTwosomeMenu && (
                   <Text as="p" type="supporting" className="order-summary-options">
-                    {[getTwosomeOptionString(), getCustomOptionString()].filter(Boolean).join(' | ') || '기본 옵션을 선택해주세요.'}
+                    {[getTwosomeOptionString(), getCustomOptionString()].filter(Boolean).join(' | ')
+                      || (menuOptions?.parsed && menuOptions.groups.length === 0 ? '옵션 없음' : '기본 옵션을 선택해주세요.')}
                   </Text>
                 )}
               </VStack>
@@ -1835,6 +1846,7 @@ const OrderPage = ({ onAddTeamMember }) => {
         onClose={() => setIsReorderModalOpen(false)}
         onConfirm={handleReorderConfirm}
         latestOrder={latestOrder}
+        needsOptions={reorderNeedsOptions}
         isLoading={isCartLoading}
       />
 
@@ -1852,6 +1864,7 @@ const OrderPage = ({ onAddTeamMember }) => {
         {combinedResult && (
           <div className="cart-result">
             <p className="cart-result-summary">로컬 주문서에 주문 1건을 저장했습니다.</p>
+            {cartNotice && <p className="cart-result-summary">{cartNotice}</p>}
             {combinedResult.cartOutcome?.type === 'cart' && (
               <>
                 <p className="cart-result-summary">{combinedResult.cartOutcome.owner}의 실제 투썸 장바구니 반영: 성공 {combinedResult.cartOutcome.result.success}건 / 실패 {combinedResult.cartOutcome.result.failed}건</p>
@@ -1881,7 +1894,12 @@ const OrderPage = ({ onAddTeamMember }) => {
                 <div className="rep-modal-buttons"><button className="rep-auth-btn primary" onClick={handleCombinedLogin}>로그인하기</button><button className="rep-auth-btn" onClick={() => setIsCombinedResultOpen(false)}>취소</button></div>
               </>
             )}
-            {combinedResult.cartOutcome?.type === 'cart-failed' && <p className="cart-result-failed">로컬 주문은 저장했지만 {combinedResult.cartOutcome.owner} 장바구니 담기에 실패했습니다: {combinedResult.cartOutcome.message}</p>}
+            {combinedResult.cartOutcome?.type === 'cart-failed' && (
+              <>
+                <p className="cart-result-failed">로컬 주문은 저장했지만 {combinedResult.cartOutcome.owner} 장바구니 담기에 실패했습니다: {combinedResult.cartOutcome.message}</p>
+                <p>내역에서 실제 장바구니를 확인하고, 담기지 않았으면 일괄 담기해주세요.</p>
+              </>
+            )}
           </div>
         )}
       </Modal>

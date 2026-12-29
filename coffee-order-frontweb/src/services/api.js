@@ -16,7 +16,8 @@ const fetchAPI = async (url, options = {}) => {
 
     if (!response.ok) {
       const error = await response.json().catch(() => ({}));
-      throw new Error(error.error || `HTTP error! status: ${response.status}`);
+      throw Object.assign(new Error(error.error || `HTTP error! status: ${response.status}`),
+        { detail: error.message, status: response.status });
     }
 
     // 204 No Content 또는 빈 응답 처리
@@ -113,7 +114,7 @@ export const orderAPI = {
   },
 
   // 주문 삭제
-  delete: (id) => fetchAPI(`/orders/${id}`, {
+  delete: (id) => fetchAPI(`/orders/${id}?removeFromCart=true`, {
     method: 'DELETE',
   }),
 
@@ -373,10 +374,10 @@ export const repAPI = {
     headers: repTokenHeader(),
   }),
 
-  repAdjustCartItemQty: (cartNo, cartDtlNo, menuCd, qty, opts, cstmInfo, targetRepMemberId) => fetchAPI(`/rep/twosome/cart/items/${cartNo}/qty?${repTargetQuery(targetRepMemberId)}`, {
+  repAdjustCartItemQty: (cartNo, cartDtlNo, qty, cstmInfo, targetRepMemberId) => fetchAPI(`/rep/twosome/cart/items/${cartNo}/qty?${repTargetQuery(targetRepMemberId)}`, {
     method: 'PUT',
     headers: repTokenHeader(),
-    body: JSON.stringify({ cartDtlNo, menuCd, qty, opts, cstmInfo }),
+    body: JSON.stringify({ cartDtlNo, qty, cstmInfo }),
   }),
 
   repClearCart: (targetRepMemberId) => fetchAPI(`/rep/twosome/cart/clear?${repTargetQuery(targetRepMemberId)}`, {

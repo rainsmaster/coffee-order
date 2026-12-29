@@ -738,7 +738,6 @@ public class TwosomeStoreIntegrationService {
 
     /**
      * 장바구니 항목 수량 조정. 투썸에 수량 변경 API가 없으므로 삭제 + 재담기로 처리.
-     * midCd는 장바구니 항목에 없을 수 있어 로컬 메뉴 테이블에서 보완한다.
      */
     public void adjustCartItemQty(String cartNo, TwosomeCartQtyAdjustRequest request) {
         adjustCartItemQty(ACTIVE_KEY, cartNo, request);
@@ -746,51 +745,40 @@ public class TwosomeStoreIntegrationService {
 
     /**
      * 지정 세션의 장바구니 항목 수량 조정. 투썸에 수량 변경 API가 없으므로 삭제 + 재담기로 처리.
-     * opts(MENU_OPT_VAL)가 있으면 변형 코드를 다시 조회해 재담기한다.
+     * 메뉴 코드는 장바구니에 담긴 값을 그대로 쓰고, MID_CD가 없을 때만 로컬 메뉴에서 채운다.
+     * 담긴 MENU_CD는 이미 변형 코드라 변형 코드를 다시 조회하면 실패한다.
      */
     public void adjustCartItemQty(String sessionKey, String cartNo, TwosomeCartQtyAdjustRequest request) {
         if (request.getQty() == null || request.getQty() < 1) {
             throw new TwosomeStoreException("수량은 1 이상이어야 합니다.");
         }
-        if (request.getMenuCd() == null || request.getMenuCd().isBlank()) {
-            throw new TwosomeStoreException("메뉴 코드가 올바르지 않습니다.");
+        TwosomeCartItemResponse item = getCartItems(sessionKey).stream()
+                .filter(line -> cartNo.equals(line.getCartNo())
+                        && line.getCartDtlNo() != null && line.getCartDtlNo().equals(request.getCartDtlNo()))
+                .findFirst()
+                .orElseThrow(() -> new TwosomeStoreException(
+                        "그사이 장바구니가 바뀌어 항목을 찾지 못했습니다."));
+        // 판매불가 항목은 삭제하면 다시 담을 수 없다 (화면의 판매불가 표시와 같은 기준)
+        if ("Y".equals(item.getOrdStopYn()) || "N".equals(item.getOrdAbleYn())
+                || (item.getNotSaleMsg() != null && !item.getNotSaleMsg().isBlank())) {
+            throw new TwosomeStoreException("판매불가 상태의 메뉴라 수량을 바꾸지 않았습니다.");
+        }
+        if (item.getCstmCnt() > 0 && (request.getCstmInfo() == null || request.getCstmInfo().isEmpty())) {
+            throw new TwosomeStoreException("퍼스널 옵션을 확인하지 못해 수량을 바꾸지 않았습니다.");
         }
 
-        // 재담기에 필요한 코드 준비 (로컬 메뉴 테이블에서 보완)
-        TwosomeMenu menu = findMenu(request.getMenuCd(), null);
-        String midCd = menu != null ? menu.getMidCd() : null;
-
-        // 삭제 후 재담기 (삭제 실패 시 재담기하지 않음)
+        // 재담기 준비가 끝난 뒤에만 삭제한다 (삭제 실패 시 재담기하지 않음)
+        String upMenuCd = item.getUpMenuCd() != null ? item.getUpMenuCd() : item.getMenuCd();
+        String cartInfoJson = buildCartInfoJson(new TwosomeCartItemRequest(
+                upMenuCd, upMenuCd, item.getMidCd(), request.getQty(), null, item.getMenuCd(), request.getCstmInfo()),
+                findMenu(upMenuCd, item.getMidCd()));
+        StoreSession session = requireSessionByKey(sessionKey, "투썸 로그인이 필요합니다.");
+        setStoreInfo(session);
         removeCartItem(sessionKey, cartNo, request.getCartDtlNo());
 
-        StoreSession session = requireSessionByKey(sessionKey, "투썸 로그인이 필요합니다.");
+        // 여기부터 실패하면 이 줄이 통째로 빠졌을 수 있다
+        String lost = "기존 " + item.getQty() + "개를 지운 뒤 다시 담지 못했습니다. ";
         try {
-            // opts가 있으면 변형 코드 다시 조회 (MENU_CD=변형, UP_MENU_CD=기본)
-            String addMenuCd = request.getMenuCd();
-            String upMenuCd = request.getMenuCd();
-            if (request.getOpts() != null && !request.getOpts().isEmpty()) {
-                JsonNode variant = twosomeStoreApiClient.resolveVariantMenu(
-                        session.getContext(), request.getMenuCd(), STORE_CD, request.getOpts());
-                String variantMenuCd = textOf(variant, "MENU_CD");
-                if (variantMenuCd == null || variantMenuCd.isBlank()) {
-                    throw new TwosomeStoreException("변형 메뉴 코드를 조회하지 못했습니다.");
-                }
-                addMenuCd = variantMenuCd;
-            }
-
-            Map<String, Object> cartInfo = new LinkedHashMap<>();
-            cartInfo.put("CART_GBCD", "10");
-            cartInfo.put("MENU_CD", addMenuCd);
-            cartInfo.put("UP_MENU_CD", upMenuCd);
-            cartInfo.put("BRND_CD", BRND_CD);
-            cartInfo.put("STORE_CD", STORE_CD);
-            cartInfo.put("CATG_ID", "");
-            cartInfo.put("SET_MENU_YN", "N");
-            cartInfo.put("ORD_CNT", String.valueOf(request.getQty()));
-            cartInfo.put("MID_CD", midCd != null ? midCd : "");
-            cartInfo.put("cartCstmInfo", request.getCstmInfo() != null ? request.getCstmInfo() : List.of());
-
-            String cartInfoJson = objectMapper.writeValueAsString(cartInfo);
             TwosomeStoreApiClient.CartAddResult cartResult =
                     twosomeStoreApiClient.addToCart(session.getContext(), cartInfoJson);
             if (!cartResult.success()) {
@@ -801,21 +789,17 @@ public class TwosomeStoreIntegrationService {
             }
             touchAndPersist(session);
             healthService.record(TwosomeHealthEventType.CART_ADD_SUCCESS, true,
-                    "[" + ownerLabel(sessionKey) + "] 장바구니 수량 조정 (menuCd=" + request.getMenuCd()
+                    "[" + ownerLabel(sessionKey) + "] 장바구니 수량 조정 (menuCd=" + item.getMenuCd()
                             + ", qty=" + request.getQty() + ")");
         } catch (TwosomeStoreSessionExpiredException e) {
             expire(sessionKey, session);
             healthService.record(TwosomeHealthEventType.CART_ADD_FAIL, false,
-                    "[" + ownerLabel(sessionKey) + "] " + e.getMessage());
-            throw e;
+                    "[" + ownerLabel(sessionKey) + "] " + lost + e.getMessage());
+            throw new TwosomeStoreSessionExpiredException(lost + e.getMessage());
         } catch (TwosomeStoreException e) {
             healthService.record(TwosomeHealthEventType.CART_ADD_FAIL, false,
-                    "[" + ownerLabel(sessionKey) + "] " + e.getMessage());
-            throw e;
-        } catch (JsonProcessingException e) {
-            TwosomeStoreException wrapped = new TwosomeStoreException("수량 조정 요청을 만들지 못했습니다.", e);
-            healthService.record(TwosomeHealthEventType.CART_ADD_FAIL, false, wrapped.getMessage());
-            throw wrapped;
+                    "[" + ownerLabel(sessionKey) + "] " + lost + e.getMessage());
+            throw new TwosomeStoreException(lost + e.getMessage(), e);
         }
     }
 
@@ -834,7 +818,7 @@ public class TwosomeStoreIntegrationService {
         Integer price = firstPositiveInt(item, "FINAL_PRC", "SALE_PRC", "MENU_PRC", "PRC", "SALE_AMT", "price");
         response.setPrice(price != null ? price
                 : firstInt(item, null, "FINAL_PRC", "SALE_PRC", "MENU_PRC", "PRC", "SALE_AMT", "price"));
-        // 재담기용 옵션 조합 (예: "010H,020R,040A,051E")
+        // 옵션 조합 (예: "010H,020R,040A,051E")
         response.setMenuOptVal(firstText(item, "MENU_OPT_VAL", "menuOptVal"));
         // 표시용 옵션 문자열 (예: "아이스 | 라지 | 블랙그라운드 | 일회용컵")
         response.setOptNm(firstText(item, "OPT_NM", "optNm"));

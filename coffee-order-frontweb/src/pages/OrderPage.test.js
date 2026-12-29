@@ -13,6 +13,7 @@ jest.mock('../services/api', () => ({
     getToday: jest.fn(),
     getLatestByTeam: jest.fn(),
     create: jest.fn(),
+    update: jest.fn(),
     markCartReflected: jest.fn(),
   },
   twosomeMenuAPI: { getAll: jest.fn() },
@@ -80,6 +81,26 @@ const legacyOrder = {
   orderDate: '2026-11-04',
   variantMenuCd: null,
   variantOpts: null,
+};
+
+const noOptionMenu = {
+  id: 12, menuCd: '41391135', menuNm: '그릭요거트 0% 베리', midCd: '10', saleAmt: 5900, salesPsblQty: -1,
+  optionData: '{"menuCd":"41391135","parsed":true,"groups":[]}',
+};
+
+const noOptionOrder = {
+  ...legacyOrder, menuName: '그릭요거트 0% 베리', twosomeMenuId: 12, twosomeMenuCode: '41391135',
+  personalOption: null, variantMenuCd: '41391135',
+};
+
+const openNoOptionReorder = async (menuItem = noOptionMenu) => {
+  twosomeMenuAPI.getAll.mockResolvedValue({ '샐러드/기타': [menuItem] });
+  orderAPI.getLatestByTeam.mockResolvedValue(noOptionOrder);
+  render(<OrderPage />);
+  await selectMember();
+  fireEvent.click(await screen.findByRole('button', { name: '다시 주문' }));
+  expect(screen.getByText('아래 내용으로 주문하시겠습니까?')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '주문하기' }));
 };
 
 const selectMember = async (name = '박성훈') => {
@@ -167,6 +188,55 @@ test('과거 주문의 옵션 조회에 실패하면 주문서나 장바구니�
   expect(await screen.findByText('이전 주문의 옵션을 불러오지 못했습니다. 잠시 후 다시 시도해주세요.')).toBeInTheDocument();
   expect(orderAPI.create).not.toHaveBeenCalled();
   expect(repAPI.repAddToCart).not.toHaveBeenCalled();
+});
+
+test('옵션이 없는 메뉴는 옵션 확인 없이 바로 다시 주문한다', async () => {
+  await openNoOptionReorder();
+
+  expect(await screen.findByText(/실제 투썸 장바구니 반영: 성공 1건/)).toBeInTheDocument();
+  expect(orderAPI.create).toHaveBeenCalledWith(expect.objectContaining({
+    twosomeMenuId: 12, variantMenuCd: '41391135', variantOpts: null,
+  }));
+});
+
+test('장바구니 담기에 실패하면 오류 코드 대신 사유를 보여준다', async () => {
+  repAPI.repAddToCart.mockRejectedValue(
+    Object.assign(new Error('TWOSOME_INTEGRATION_ERROR'), { detail: '투썸 서버에 연결하지 못했습니다.' }));
+  await openNoOptionReorder();
+
+  expect(await screen.findByText(/장바구니 담기에 실패했습니다: 투썸 서버에 연결하지 못했습니다\./)).toBeInTheDocument();
+});
+
+test('품절된 메뉴는 다시 주문하지 않는다', async () => {
+  await openNoOptionReorder({ ...noOptionMenu, salesPsblQty: 0 });
+
+  expect(await screen.findByText('이전 메뉴는 현재 품절입니다. 다른 메뉴를 선택해주세요.')).toBeInTheDocument();
+  expect(orderAPI.create).not.toHaveBeenCalled();
+});
+
+test('메뉴를 변경하면 기존 음료를 장바구니에서 뺀 결과를 함께 보여준다', async () => {
+  orderAPI.getToday.mockResolvedValue([{ ...legacyOrder, id: 1200 }]);
+  orderAPI.update.mockResolvedValue({ cartNotice: "박성훈 장바구니에서 '디카페인 콜드브루' 1개를 뺐습니다." });
+  await openNoOptionReorder();
+  fireEvent.click(await screen.findByRole('button', { name: '메뉴 변경' }));
+
+  expect(await screen.findByText("박성훈 장바구니에서 '디카페인 콜드브루' 1개를 뺐습니다.")).toBeInTheDocument();
+  expect(orderAPI.update).toHaveBeenCalledWith(1200, expect.objectContaining({ twosomeMenu: { id: 12 } }), 1);
+  expect(orderAPI.create).not.toHaveBeenCalled();
+});
+
+test.each([
+  [Object.assign(new Error('이미 취소된 주문입니다.'), { status: 409 }), '이미 취소된 주문입니다.'],
+  [new TypeError('Failed to fetch'), '주문 변경 결과를 확인하지 못했습니다. 주문 내역과 실제 장바구니를 확인해주세요.'],
+])('메뉴 변경에 실패하면 목록을 다시 읽고 안내한다: %s', async (error, message) => {
+  orderAPI.getToday.mockResolvedValue([{ ...legacyOrder, id: 1200 }]);
+  orderAPI.update.mockRejectedValue(error);
+  await openNoOptionReorder();
+  orderAPI.getToday.mockClear();
+  fireEvent.click(await screen.findByRole('button', { name: '메뉴 변경' }));
+
+  expect(await screen.findByText(message)).toBeInTheDocument();
+  expect(orderAPI.getToday).toHaveBeenCalledTimes(1);
 });
 
 test('체크한 퍼스널 옵션의 기본값과 코드가 주문서와 장바구니에 전달된다', async () => {

@@ -528,8 +528,8 @@ public class TwosomePaymentObservationService {
         return TwosomeStoreIntegrationService.repSessionKey(repMemberId);
     }
 
-    private String lockKey(Long repMemberId) {
-        return "twosome:payment-observer:lock:" + sessionKey(repMemberId);
+    static String lockKey(Long repMemberId) {
+        return "twosome:payment-observer:lock:" + TwosomeStoreIntegrationService.repSessionKey(repMemberId);
     }
 
     private String throttleKey(Long repMemberId) {

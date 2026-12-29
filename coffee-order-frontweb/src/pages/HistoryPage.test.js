@@ -6,7 +6,7 @@ import { orderAPI, teamAPI, repAPI } from '../services/api';
 jest.mock('../services/api', () => ({
   orderAPI: { getByDate: jest.fn(), delete: jest.fn() },
   teamAPI: { getAll: jest.fn() },
-  repAPI: { list: jest.fn(), repGetCart: jest.fn() },
+  repAPI: { list: jest.fn() },
 }));
 
 jest.mock('../context/DepartmentContext', () => ({
@@ -64,4 +64,31 @@ test('날짜를 바꿔도 두 기록 영역이 유지되고 과거 주문은 취
   expect(cancelButtons[0]).toHaveAttribute('aria-disabled', 'true');
   fireEvent.click(cancelButtons[0]);
   expect(orderAPI.delete).not.toHaveBeenCalled();
+});
+
+test('주문을 취소하면 장바구니에서 뺀 결과를 함께 알린다', async () => {
+  let finish;
+  orderAPI.delete.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+  render(<HistoryPage onOrderClick={jest.fn()} />);
+
+  fireEvent.click((await screen.findAllByRole('button', { name: '주문 취소' }))[1]);
+  fireEvent.click(await screen.findByRole('button', { name: '확인' }));
+  await waitFor(() => expect(screen.queryByRole('button', { name: '주문 취소' })).not.toBeInTheDocument());
+  finish({ cartNotice: "박성훈 장바구니에서 '카페라떼' 1개를 뺐습니다." });
+
+  expect(await screen.findByText("로컬 주문 기록을 취소했습니다. 박성훈 장바구니에서 '카페라떼' 1개를 뺐습니다."))
+    .toBeInTheDocument();
+  expect(orderAPI.delete).toHaveBeenCalledWith(2);
+});
+
+test('취소 응답을 못 받으면 내역을 다시 읽고 확인을 안내한다', async () => {
+  orderAPI.delete.mockRejectedValue(new Error('Failed to fetch'));
+  render(<HistoryPage onOrderClick={jest.fn()} />);
+
+  fireEvent.click((await screen.findAllByRole('button', { name: '주문 취소' }))[1]);
+  fireEvent.click(await screen.findByRole('button', { name: '확인' }));
+
+  expect(await screen.findByText('주문 취소 결과를 확인하지 못했습니다. 주문 내역과 실제 장바구니를 확인해주세요.'))
+    .toBeInTheDocument();
+  expect(orderAPI.getByDate).toHaveBeenCalledTimes(2);
 });

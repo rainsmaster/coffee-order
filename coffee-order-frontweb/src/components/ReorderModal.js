@@ -4,12 +4,10 @@ import { Card } from '@astryxdesign/core/Card';
 import { HStack } from '@astryxdesign/core/HStack';
 import { Text } from '@astryxdesign/core/Text';
 import { VStack } from '@astryxdesign/core/VStack';
-import { needsOptionConfirmation } from '../utils/reorderOptions';
 import Modal from './Modal';
 
-const ReorderModal = ({ isOpen, onClose, onConfirm, latestOrder, isLoading }) => {
+const ReorderModal = ({ isOpen, onClose, onConfirm, latestOrder, needsOptions, isLoading }) => {
   if (!isOpen || !latestOrder) return null;
-  const needsOptions = needsOptionConfirmation(latestOrder);
   const date = new Date(latestOrder.orderDate);
   const dateLabel = latestOrder.orderDate ? `${date.getMonth() + 1}월 ${date.getDate()}일` : '';
 

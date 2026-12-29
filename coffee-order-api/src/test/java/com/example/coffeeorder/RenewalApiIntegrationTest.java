@@ -1,6 +1,7 @@
 package com.example.coffeeorder;
 
 import com.example.coffeeorder.dto.TwosomeCartAddResponse;
+import com.example.coffeeorder.dto.TwosomeCartItemResponse;
 import com.example.coffeeorder.dto.TwosomeCartItemResult;
 import com.example.coffeeorder.dto.TwosomeSessionResponse;
 import com.example.coffeeorder.entity.Department;
@@ -24,6 +25,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,10 +35,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -151,6 +159,88 @@ class RenewalApiIntegrationTest {
     }
 
     @Test
+    void changingOrCancelingAnOrderRemovesItsPreviousDrinkFromCart() throws Exception {
+        Fixture fixture = createFixture("변경주문자");
+        TwosomeMenu nextMenu = createFixture(fixture.department(), "다른주문자", "NEXT-MENU").menu();
+        Long repId = registerRep(fixture.team());
+        String sessionKey = TwosomeStoreIntegrationService.repSessionKey(repId);
+        sessions.put(sessionKey, new TwosomeSessionResponse("ACTIVE", "테스트점", null, 30L, null));
+        TwosomeCartItemResponse line = new TwosomeCartItemResponse();
+        line.setCartNo("cart-1");
+        line.setCartDtlNo("1");
+        line.setUpMenuCd(fixture.menu().getMenuCd());
+        line.setQty(1);
+        line.setCstmCnt(0);
+        List<TwosomeCartItemResponse> cartLines = new ArrayList<>(List.of(line));
+        when(integrationService.getCartItems(sessionKey)).thenAnswer(invocation -> List.copyOf(cartLines));
+        doAnswer(invocation -> cartLines.remove(line))
+                .when(integrationService).removeCartItem(sessionKey, "cart-1", "1");
+        when(integrationService.getCartCustomList(sessionKey, "cart-1", "1"))
+                .thenReturn(objectMapper.createArrayNode());
+        String notice = "변경주문자 장바구니에서 '테스트 Americano' 1개를 뺐습니다.";
+
+        String changed = createOrder(fixture, LocalDate.now());
+        markCartReflected(changed, repId);
+        mockMvc.perform(put("/api/orders/" + changed)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "menuType", "TWOSOME", "twosomeMenu", Map.of("id", nextMenu.getId())))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.cartNotice").value(notice));
+        verify(integrationService).removeCartItem(sessionKey, "cart-1", "1");
+
+        cartLines.add(line);
+        String canceled = createOrder(fixture, LocalDate.now());
+        markCartReflected(canceled, repId);
+        mockMvc.perform(delete("/api/orders/" + canceled).param("removeFromCart", "true"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.cartNotice").value(notice));
+        verify(integrationService, times(2)).removeCartItem(sessionKey, "cart-1", "1");
+    }
+
+    @Test
+    void doesNotTouchTheCartForOldScreensOrAlreadyCanceledOrders() throws Exception {
+        Fixture fixture = createFixture("취소주문자");
+        Long repId = registerRep(fixture.team());
+        sessions.put(TwosomeStoreIntegrationService.repSessionKey(repId),
+                new TwosomeSessionResponse("ACTIVE", "테스트점", null, 30L, null));
+        String orderId = createOrder(fixture, LocalDate.now());
+        markCartReflected(orderId, repId);
+        clearInvocations(integrationService);
+
+        mockMvc.perform(delete("/api/orders/" + orderId))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.cartNotice").isEmpty());
+        mockMvc.perform(delete("/api/orders/" + orderId).param("removeFromCart", "true"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.cartNotice").isEmpty());
+        mockMvc.perform(put("/api/orders/" + orderId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "twosomeMenu", Map.of("id", fixture.menu().getId())))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value("이미 취소된 주문입니다."));
+
+        verify(integrationService, never()).getCartItems(anyString());
+    }
+
+    @Test
+    void readsPersonalOptionCountsSentAsText() throws Exception {
+        Fixture fixture = createFixture("옵션주문자");
+        Long repId = registerRep(fixture.team());
+        String sessionKey = TwosomeStoreIntegrationService.repSessionKey(repId);
+        sessions.put(sessionKey, new TwosomeSessionResponse("ACTIVE", "테스트점", null, 30L, null));
+        when(integrationService.getCartCustomList(sessionKey, "cart-1", "1")).thenReturn(
+                objectMapper.readTree("[{\"CSTM_NM\":\"샷 추가\",\"PRICE\":600.0,\"CSTM_ORD_CNT\":\"2\"}]"));
+
+        mockMvc.perform(post("/api/rep/twosome/cart/custom-list")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "cartNo", "cart-1", "cartDtlNo", "1", "targetRepMemberId", repId))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].price").value(600))
+                .andExpect(jsonPath("$[0].cnt").value(2));
+    }
+
+    @Test
     void pastOrdersRemainQueryableByDate() throws Exception {
         Fixture fixture = createFixture("과거주문자");
         LocalDate pastDate = LocalDate.now().minusDays(2);
@@ -240,6 +330,14 @@ class RenewalApiIntegrationTest {
                 .andExpect(status().isCreated())
                 .andReturn().getResponse().getContentAsString());
         return response.get("id").asText();
+    }
+
+    private void markCartReflected(String orderId, Long repMemberId) throws Exception {
+        mockMvc.perform(post("/api/orders/cart-reflected")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "orderIds", List.of(Long.valueOf(orderId)), "targetRepMemberId", repMemberId))))
+                .andExpect(status().isOk());
     }
 
     private Long registerRep(Team team) throws Exception {

@@ -21,7 +21,7 @@ public class TwosomeCartItemResponse {
     private String menuNm;      // 표시용
     private int qty;            // 수량
     private Integer price;      // 표시용 (단가 또는 행 합계, 응답에 따라 다름)
-    private String menuOptVal;  // 재담기용 옵션 조합 ("010H,020R,040A,051E")
+    private String menuOptVal;  // 옵션 조합 ("010H,020R,040A,051E"), 주문의 variantOpts 와 같은 형식
     private String optNm;       // 옵션 표시 문자열 ("아이스 | 라지 | 블랙그라운드 | 일회용컵")
     private String ordAbleYn;   // 주문 가능 여부 (IS_ORD_ABLE_YN)
     private String ordStopYn;   // 판매 중지 여부 (ORD_STOP_YN)

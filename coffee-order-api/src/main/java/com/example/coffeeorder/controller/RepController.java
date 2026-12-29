@@ -230,7 +230,8 @@ public class RepController {
 
     private static Integer firstInt(JsonNode node, String fieldName) {
         JsonNode value = node.get(fieldName);
-        return value != null && value.isNumber() ? value.asInt() : null;
+        // 투썸 주문 상세처럼 수량이 숫자 문자열로 올 수 있다
+        return value != null && (value.isNumber() || value.asText().matches("\\d+")) ? value.asInt() : null;
     }
 
     @GetMapping("/api/rep/twosome/cart")

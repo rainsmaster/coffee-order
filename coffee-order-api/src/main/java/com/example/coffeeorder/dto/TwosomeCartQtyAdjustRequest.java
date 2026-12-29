@@ -16,9 +16,7 @@ import java.util.Map;
 @AllArgsConstructor
 public class TwosomeCartQtyAdjustRequest {
 
-    private String cartDtlNo;   // 삭제할 기존 항목의 상세 키
-    private String menuCd;      // 재담기할 메뉴 코드 (기본 코드)
+    private String cartDtlNo;   // 수량을 바꿀 항목의 상세 키
     private Integer qty;        // 새 수량 (1 이상)
-    private List<String> opts;  // 재담기용 옵션 조합 (장바구니 항목의 MENU_OPT_VAL)
     private List<Map<String, Object>> cstmInfo; // 재담기용 퍼스널 옵션 (cartCstmInfo 배열 복원분)
 }

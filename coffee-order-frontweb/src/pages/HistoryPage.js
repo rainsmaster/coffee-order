@@ -66,37 +66,16 @@ const HistoryPage = ({ onOrderClick }) => {
 
   const handleCancelOrder = (order) => {
     showConfirm(`${order.teamName}님의 '${order.menuName}' 주문 한 건을 취소하시겠습니까?`, async () => {
-      let externalWarning = '';
-      if (order.cartReflectedBy && order.twosomeMenuCode) {
-        try {
-          const repId = order.cartReflectedBy;
-          const items = await repAPI.repGetCart(repId) || [];
-          const match = items.find((item) => {
-            if ((item.upMenuCd || item.menuCd) !== order.twosomeMenuCode) return false;
-            if (order.variantMenuCd && item.menuCd !== order.variantMenuCd) return false;
-            const options = order.variantOpts ? order.variantOpts.split(',').map((value) => value.trim()).join(',') : '';
-            const itemOptions = item.menuOptVal ? item.menuOptVal.split(',').map((value) => value.trim()).join(',') : '';
-            return options === itemOptions;
-          });
-          if (match) {
-            if (match.qty > 1) {
-              await repAPI.repAdjustCartItemQty(match.cartNo, match.cartDtlNo, match.menuCd, match.qty - 1,
-                order.variantOpts?.split(',').map((value) => value.trim()) || null,
-                order.cstmInfo ? JSON.parse(order.cstmInfo) : null, repId);
-            } else {
-              await repAPI.repRemoveCartItem(match.cartNo, match.cartDtlNo, repId);
-            }
-          }
-        } catch (err) {
-          externalWarning = ' 해당 대표의 투썸 장바구니는 확인이 필요합니다.';
-        }
-      }
+      setLoading(true); // 장바구니에서 빼는 동안 다시 누르지 못하게 한다
       try {
-        await orderAPI.delete(order.id);
+        const result = await orderAPI.delete(order.id);
         await loadData();
-        showAlert(`로컬 주문 기록을 취소했습니다.${externalWarning}`);
+        showAlert(['로컬 주문 기록을 취소했습니다.', result?.cartNotice].filter(Boolean).join(' '));
       } catch (err) {
-        showAlert(`주문 취소에 실패했습니다.${externalWarning}`);
+        await loadData(); // 처리되고 응답만 못 받았을 수 있어 실제 상태를 다시 읽는다
+        showAlert('주문 취소 결과를 확인하지 못했습니다. 주문 내역과 실제 장바구니를 확인해주세요.');
+      } finally {
+        setLoading(false);
       }
     });
   };

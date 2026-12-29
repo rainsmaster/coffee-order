@@ -5,11 +5,13 @@ import com.example.coffeeorder.dto.TwosomeCaptchaResponse;
 import com.example.coffeeorder.dto.TwosomeCartAddRequest;
 import com.example.coffeeorder.dto.TwosomeCartAddResponse;
 import com.example.coffeeorder.dto.TwosomeCartItemRequest;
+import com.example.coffeeorder.dto.TwosomeCartQtyAdjustRequest;
 import com.example.coffeeorder.dto.TwosomeLoginRequest;
 import com.example.coffeeorder.dto.TwosomeMenuOptionsResponse;
 import com.example.coffeeorder.dto.TwosomeMenuResponse;
 import com.example.coffeeorder.dto.TwosomeVariantResolveResponse;
 import com.example.coffeeorder.entity.TwosomeMenu;
+import com.example.coffeeorder.exception.TwosomeStoreException;
 import com.example.coffeeorder.repository.OrderRepository;
 import com.example.coffeeorder.repository.TwosomeMenuRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -26,6 +28,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -223,6 +226,65 @@ class TwosomeStoreIntegrationServiceTest {
         assertThat(response.getFailed()).isEqualTo(1);
         assertThat(response.getResults().get(0).getMessage()).contains("자동 제거");
         verify(apiClient).deleteCartItem(any(), eq("cart-1"), eq("1"));
+    }
+
+    @Test
+    void adjustsQuantityWithTheCodesOfTheCartLine() throws Exception {
+        when(apiClient.fetchCartList(any(), eq("1102115"))).thenReturn(objectMapper.readTree(
+                "{\"resultCd\":\"0000\",\"cartStoreMenuList\":["
+                        + "{\"CART_NO\":\"cart-1\",\"CART_DTL_NO\":\"1\",\"MENU_CD\":\"10101001\","
+                        + "\"UP_MENU_CD\":\"10100001\",\"MID_CD\":\"01\",\"MENU_OPT_VAL\":\"010I,020R\",\"ORD_CNT\":2}]}"));
+        when(apiClient.deleteCartItem(any(), eq("cart-1"), eq("1"))).thenReturn(true);
+        when(apiClient.addToCart(any(), anyString())).thenReturn(
+                new TwosomeStoreApiClient.CartAddResult(true, "0000", null));
+        activateRepSession();
+
+        service.adjustCartItemQty("rep:1", "cart-1", new TwosomeCartQtyAdjustRequest("1", 1, null));
+
+        verify(apiClient).addToCart(any(), org.mockito.ArgumentMatchers.argThat(json ->
+                json.contains("\"MENU_CD\":\"10101001\"") && json.contains("\"UP_MENU_CD\":\"10100001\"")
+                        && json.contains("\"MID_CD\":\"01\"") && json.contains("\"ORD_CNT\":\"1\"")));
+        verify(apiClient, never()).resolveVariantMenu(any(), any(), any(), any());
+    }
+
+    @Test
+    void doesNotDeleteWhenTheLineCannotBeAddedAgain() throws Exception {
+        when(apiClient.fetchCartList(any(), eq("1102115"))).thenReturn(
+                objectMapper.readTree("{\"resultCd\":\"0000\",\"cartStoreMenuList\":[]}"),
+                objectMapper.readTree("{\"resultCd\":\"0000\",\"cartStoreMenuList\":["
+                        + "{\"CART_NO\":\"cart-1\",\"CART_DTL_NO\":\"1\",\"MENU_CD\":\"10101001\","
+                        + "\"UP_MENU_CD\":\"10100001\",\"MID_CD\":\"01\",\"ORD_CNT\":2,\"ORD_STOP_YN\":\"Y\"}]}"),
+                objectMapper.readTree("{\"resultCd\":\"0000\",\"cartStoreMenuList\":["
+                        + "{\"CART_NO\":\"cart-1\",\"CART_DTL_NO\":\"1\",\"MENU_CD\":\"10101001\","
+                        + "\"UP_MENU_CD\":\"10100001\",\"MID_CD\":\"01\",\"ORD_CNT\":2,\"CSTM_CNT\":1}]}"));
+        activateRepSession();
+        TwosomeCartQtyAdjustRequest request = new TwosomeCartQtyAdjustRequest("1", 1, null);
+
+        assertThatThrownBy(() -> service.adjustCartItemQty("rep:1", "cart-1", request))
+                .isInstanceOf(TwosomeStoreException.class).hasMessageContaining("찾지 못했습니다");
+        assertThatThrownBy(() -> service.adjustCartItemQty("rep:1", "cart-1", request))
+                .isInstanceOf(TwosomeStoreException.class).hasMessageContaining("판매불가");
+        assertThatThrownBy(() -> service.adjustCartItemQty("rep:1", "cart-1", request))
+                .isInstanceOf(TwosomeStoreException.class).hasMessageContaining("퍼스널 옵션");
+
+        verify(apiClient, never()).deleteCartItem(any(), anyString(), anyString());
+    }
+
+    @Test
+    void tellsThatTheLineIsGoneWhenAddingAgainFails() throws Exception {
+        when(apiClient.fetchCartList(any(), eq("1102115"))).thenReturn(objectMapper.readTree(
+                "{\"resultCd\":\"0000\",\"cartStoreMenuList\":["
+                        + "{\"CART_NO\":\"cart-1\",\"CART_DTL_NO\":\"1\",\"MENU_CD\":\"10101001\","
+                        + "\"UP_MENU_CD\":\"10100001\",\"MID_CD\":\"01\",\"ORD_CNT\":3}]}"));
+        when(apiClient.deleteCartItem(any(), eq("cart-1"), eq("1"))).thenReturn(true);
+        when(apiClient.addToCart(any(), anyString())).thenReturn(
+                new TwosomeStoreApiClient.CartAddResult(false, "9999", "담을 수 없습니다."));
+        activateRepSession();
+
+        assertThatThrownBy(() -> service.adjustCartItemQty(
+                "rep:1", "cart-1", new TwosomeCartQtyAdjustRequest("1", 2, null)))
+                .isInstanceOf(TwosomeStoreException.class)
+                .hasMessage("기존 3개를 지운 뒤 다시 담지 못했습니다. 담을 수 없습니다.");
     }
 
     @Test

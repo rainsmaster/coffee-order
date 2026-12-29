@@ -4,6 +4,7 @@ import com.example.coffeeorder.dto.CartReflectedRequest;
 import com.example.coffeeorder.dto.OrderCreateDto;
 import com.example.coffeeorder.dto.OrderResponseDto;
 import com.example.coffeeorder.entity.Order;
+import com.example.coffeeorder.service.OrderCartService;
 import com.example.coffeeorder.service.OrderService;
 import com.example.coffeeorder.service.RepAuthService;
 import com.example.coffeeorder.service.SettingsService;
@@ -15,6 +16,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDate;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -26,6 +28,7 @@ import java.util.Map;
 public class OrderController {
 
     private final OrderService orderService;
+    private final OrderCartService orderCartService;
     private final SettingsService settingsService;
     private final RepAuthService repAuthService;
     private final com.example.coffeeorder.service.TwosomePaymentObservationService paymentObservationService;
@@ -108,21 +111,38 @@ public class OrderController {
                     .body(Map.of("error", "주문 마감 시간이 지났습니다."));
         }
 
-        Order updatedOrder = orderService.updateOrder(id, order);
-        if (updatedOrder != null) {
-            return ResponseEntity.ok(updatedOrder);
+        Order existing = orderService.findById(id).orElse(null);
+        if (existing == null) {
+            return ResponseEntity.notFound().build();
         }
-        return ResponseEntity.notFound().build();
+        if (!"N".equals(existing.getDelYn())) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(Map.of("error", "이미 취소된 주문입니다."));
+        }
+        // 저장하면 반영 기록이 지워지므로 장바구니에서 뺄 기존 주문을 먼저 옮겨 둔다
+        OrderResponseDto previous = OrderResponseDto.from(existing);
+        orderService.updateOrder(id, order);
+        return ResponseEntity.ok(cartNotice(orderCartService.removeFromCart(previous)));
     }
 
-    // 주문 삭제 (소프트 삭제)
+    // 주문 삭제 (소프트 삭제). 새로고침하지 않은 이전 화면은 장바구니에서 직접 뺀 뒤 removeFromCart 없이 호출한다
     @DeleteMapping("/{id}")
-    public ResponseEntity<Void> deleteOrder(@PathVariable Long id) {
-        if (orderService.findById(id).isPresent()) {
-            orderService.softDelete(id);
-            return ResponseEntity.noContent().build();
+    public ResponseEntity<Map<String, String>> deleteOrder(
+            @PathVariable Long id,
+            @RequestParam(defaultValue = "false") boolean removeFromCart) {
+        Order existing = orderService.findById(id).orElse(null);
+        if (existing == null) {
+            return ResponseEntity.notFound().build();
         }
-        return ResponseEntity.notFound().build();
+        boolean canceled = !"N".equals(existing.getDelYn());
+        OrderResponseDto previous = OrderResponseDto.from(existing);
+        orderService.softDelete(id);
+        return ResponseEntity.ok(cartNotice(
+                removeFromCart && !canceled ? orderCartService.removeFromCart(previous) : null));
+    }
+
+    private static Map<String, String> cartNotice(String notice) {
+        return Collections.singletonMap("cartNotice", notice);
     }
 
     // 주문의 장바구니 반영 일시 일괄 갱신 (일괄 담기 성공 후 마킹용)
