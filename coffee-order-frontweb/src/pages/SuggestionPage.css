@@ -159,7 +159,7 @@
   cursor: not-allowed;
 }
 
-/* 글쓰기 폼. 주문 화면도 .form-group 을 쓰고, 한 번 불러온 화면 CSS 는 다른 화면에도 걸리므로 이 폼 안으로 좁힌다 */
+/* 글쓰기 폼. 한 번 불러온 화면 CSS 는 다른 화면에도 걸리므로 이 폼 안으로 좁힌다 */
 .write-form {
   display: flex;
   flex-direction: column;
@@ -244,12 +244,7 @@
   background-color: #0056b3;
 }
 
-/* 상세 보기 */
-.detail-view {
-  max-height: 70vh;
-  overflow-y: auto;
-}
-
+/* 상세 보기. 스크롤은 창(Modal)이 맡는다 */
 .detail-header {
   padding-bottom: 16px;
   border-bottom: 1px solid #e0e0e0;

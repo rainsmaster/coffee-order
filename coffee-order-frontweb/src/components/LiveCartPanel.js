@@ -3,6 +3,7 @@ import { Button } from '@astryxdesign/core/Button';
 import { CheckboxList, CheckboxListItem } from '@astryxdesign/core/CheckboxList';
 import { HStack } from '@astryxdesign/core/HStack';
 import { Selector } from '@astryxdesign/core/Selector';
+import { Text } from '@astryxdesign/core/Text';
 import { VStack } from '@astryxdesign/core/VStack';
 import { orderAPI, repAPI, twosomeStoreAPI } from '../services/api';
 import AlertModal from './AlertModal';
@@ -474,7 +475,7 @@ const LiveCartPanel = ({ departmentId, onOrderClick, orders: externalOrders, rep
             <p><strong>이미 결제한 주문은 고르지 마세요.</strong></p>
             <CheckboxList label="다시 담을 주문" isLabelHidden value={bulkDialog.selected} onChange={(selected) => setBulkDialog({ ...bulkDialog, selected })}>
               {bulkDialog.targets.map((order) => (
-                <CheckboxListItem key={order.id} value={String(order.id)} label={`${order.menuName} · ${order.teamName}`} description={order.personalOption} />
+                <CheckboxListItem key={order.id} value={String(order.id)} label={<Text>{`${order.menuName} · ${order.teamName}`}</Text>} description={order.personalOption && <Text type="supporting">{order.personalOption}</Text>} />
               ))}
             </CheckboxList>
             <div className="bulk-add-buttons">

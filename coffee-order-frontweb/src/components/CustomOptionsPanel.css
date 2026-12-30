@@ -11,7 +11,7 @@
   align-items: center;
   width: 100%;
   min-height: 48px;
-  padding: var(--spacing-3) var(--spacing-1);
+  padding: var(--spacing-3) 0;
   border: 0;
   background: var(--color-background-surface);
   color: var(--color-text-primary);
@@ -54,6 +54,28 @@
   padding: var(--spacing-0-5) 0 var(--spacing-3);
 }
 
+.custom-qty-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-3);
+  padding: var(--spacing-1-5) 0;
+}
+
+.custom-qty-row .cart-qty-btn {
+  border-color: var(--color-border-emphasized);
+  border-radius: var(--radius-element);
+}
+
+.custom-qty-name {
+  font-size: var(--text-supporting-size);
+}
+
+.custom-qty-price {
+  margin-left: var(--spacing-1-5);
+  color: var(--color-text-secondary);
+}
+
 .custom-choice-item {
   padding: var(--spacing-2) 0;
   border-bottom: var(--border-width) solid var(--color-border);
@@ -71,8 +93,8 @@
   gap: var(--spacing-3);
 }
 
-.form-group .custom-choice-toggle,
-.form-group .custom-choice-option {
+.custom-choice-toggle,
+.custom-choice-option {
   display: inline-flex;
   align-items: center;
   gap: var(--spacing-2);
@@ -84,8 +106,8 @@
   cursor: pointer;
 }
 
-.form-group .custom-choice-toggle input,
-.form-group .custom-choice-option input {
+.custom-choice-toggle input,
+.custom-choice-option input {
   flex: 0 0 17px;
   width: 17px;
   height: 17px;
@@ -123,7 +145,7 @@
   margin: var(--spacing-2) 0 var(--spacing-0-5) var(--spacing-6);
 }
 
-.form-group .custom-choice-option {
+.custom-choice-option {
   min-height: 28px;
 }
 
@@ -153,6 +175,7 @@
   display: flex;
   justify-content: center;
   gap: var(--spacing-2);
+  padding-bottom: var(--spacing-3);
 }
 
 .custom-accordion-actions .custom-accordion-reset,
@@ -160,10 +183,11 @@
   margin: var(--spacing-3) 0 0;
 }
 
-.custom-accordion-reset {
+.custom-accordion-reset,
+.custom-accordion-close {
   padding: var(--spacing-1) var(--spacing-5);
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-inner);
+  border: var(--border-width) solid var(--color-border-emphasized);
+  border-radius: var(--radius-element);
   background-color: var(--color-background-surface);
   color: var(--color-text-secondary);
   font-size: var(--text-supporting-size);
@@ -183,13 +207,13 @@
 }
 
 @media (pointer: coarse) {
-  .form-group .custom-choice-toggle,
-  .form-group .custom-choice-option {
+  .custom-choice-toggle,
+  .custom-choice-option {
     min-height: 44px;
   }
 
-  .form-group .custom-choice-toggle input,
-  .form-group .custom-choice-option input {
+  .custom-choice-toggle input,
+  .custom-choice-option input {
     flex-basis: 20px;
     width: 20px;
     height: 20px;

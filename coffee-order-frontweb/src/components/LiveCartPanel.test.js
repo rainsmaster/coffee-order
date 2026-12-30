@@ -472,6 +472,9 @@ describe('대표별 실시간 장바구니', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: '장바구니에 없는 주문 2건 골라 담기' }));
     expect(screen.queryByRole('checkbox', { name: /김대리/ })).not.toBeInTheDocument();
+    // 문자열로 넘기면 목록이 한 줄로 자르므로 Text 인지까지 본다
+    expect(screen.getByText('아메리칸노 · 박주임')).toHaveClass('astryx-text');
+    expect(screen.getByText('아이스')).toHaveClass('astryx-text');
     // 결제한 주문이 섞일 수 있어 미리 고르지 않는다
     expect(screen.getByRole('checkbox', { name: '아메리칸노 · 홍길동' })).not.toBeChecked();
     expect(screen.getByRole('button', { name: '장바구니에 0건 다시 담기' })).toHaveAttribute('aria-disabled', 'true');

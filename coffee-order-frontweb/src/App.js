@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AppShell } from '@astryxdesign/core/AppShell';
 import { Button } from '@astryxdesign/core/Button';
 import { HStack } from '@astryxdesign/core/HStack';
+import { Icon } from '@astryxdesign/core/Icon';
 import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList';
 import { Skeleton } from '@astryxdesign/core/Skeleton';
 import { Text } from '@astryxdesign/core/Text';
@@ -39,12 +40,12 @@ const pages = [
   { id: 'manage', label: '설정' },
 ];
 
-function AppNavigation({ currentPage, onNavigate, onDepartment, onAddDepartment }) {
+function AppNavigation({ currentPage, onNavigate, onDepartment }) {
   const { selectedDepartment, loading } = useDepartment();
   return (
     <TopNav
       label="주요 메뉴"
-      heading={<TopNavHeading heading="허다방" superheading="COFFEE CLUB" />}
+      heading={<TopNavHeading heading="허다방" />}
       startContent={(
         <HStack gap={1} className="app-top-nav-links">
           {pages.map((page) => (
@@ -62,15 +63,14 @@ function AppNavigation({ currentPage, onNavigate, onDepartment, onAddDepartment 
         </HStack>
       )}
       endContent={(
-        <HStack gap={1}>
-          <Button
-            label={loading ? '부서 확인 중' : selectedDepartment?.name || '부서 선택'}
-            variant="secondary"
-            size="sm"
-            onClick={onDepartment}
-          />
-          <Button className="app-add-department" label="부서 추가" variant="ghost" size="sm" onClick={onAddDepartment} />
-        </HStack>
+        <Button
+          className="app-department"
+          label={loading ? '부서 확인 중' : selectedDepartment?.name || '부서 선택'}
+          variant="ghost"
+          size="sm"
+          endContent={<Icon icon="chevronDown" />}
+          onClick={onDepartment}
+        />
       )}
     />
   );
@@ -165,7 +165,6 @@ function AppContent() {
             currentPage={currentPage}
             onNavigate={navigate}
             onDepartment={() => setIsDepartmentSheetOpen(true)}
-            onAddDepartment={() => openManageTab('department')}
           />
         )}
       >

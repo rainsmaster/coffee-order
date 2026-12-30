@@ -1,19 +1,23 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Banner } from '@astryxdesign/core/Banner';
+import { BottomSheet } from '@astryxdesign/core/BottomSheet';
 import { Button } from '@astryxdesign/core/Button';
 import { Card } from '@astryxdesign/core/Card';
 import { Collapsible } from '@astryxdesign/core/Collapsible';
-import { Grid } from '@astryxdesign/core/Grid';
 import { Heading } from '@astryxdesign/core/Heading';
 import { HStack } from '@astryxdesign/core/HStack';
-import { ClickableCard } from '@astryxdesign/core/ClickableCard';
+import { Icon } from '@astryxdesign/core/Icon';
+import { IconButton } from '@astryxdesign/core/IconButton';
+import { List, ListItem } from '@astryxdesign/core/List';
 import { Selector } from '@astryxdesign/core/Selector';
 import { StatusDot } from '@astryxdesign/core/StatusDot';
-import { Stepper, Step } from '@astryxdesign/core/Stepper';
+import { Tab, TabList } from '@astryxdesign/core/TabList';
 import { Text } from '@astryxdesign/core/Text';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { ToggleButton, ToggleButtonGroup } from '@astryxdesign/core/ToggleButton';
+import { VisuallyHidden } from '@astryxdesign/core/VisuallyHidden';
 import { VStack } from '@astryxdesign/core/VStack';
+import { useMediaQuery } from '@astryxdesign/core/hooks';
 import { teamAPI, orderAPI, twosomeMenuAPI, twosomeStoreAPI, repAPI } from '../services/api';
 import { useDepartment } from '../context/DepartmentContext';
 import AlertModal from '../components/AlertModal';
@@ -29,9 +33,23 @@ import { isWithinStoreHours, koreaDateKey } from '../utils/storeHours';
 import { needsOptionConfirmation, restoreOptionSelections } from '../utils/reorderOptions';
 import createVisiblePolling from '../utils/polling';
 import './OrderPage.css';
-import './OrderLayout.css';
 
 const MENU_BATCH_SIZE = 12;
+// 메뉴 분류를 보여주는 순서. 여기 없는 분류는 맨 뒤에 둔다
+const CATEGORY_ORDER = [
+  '커피', '음료', '티/티라떼', '디카페인 커피', '아이스크림/빙수', '베이커리', '샌드위치', '샐러드/기타',
+  '홀케이크', '피스케이크', '마카롱', '스낵', '카페용품', '원두/티 상품',
+];
+const categoryRank = (category) => {
+  const index = CATEGORY_ORDER.indexOf(category);
+  return index === -1 ? CATEGORY_ORDER.length : index;
+};
+
+const onlyDigits = (value) => value.replace(/[^0-9]/g, '').slice(0, 6);
+const onSubmit = (handler) => (event) => {
+  event.preventDefault();
+  handler();
+};
 
 const OrderPage = ({ onAddTeamMember }) => {
   const { selectedDepartmentId } = useDepartment();
@@ -55,7 +73,6 @@ const OrderPage = ({ onAddTeamMember }) => {
   const [availableOpts, setAvailableOpts] = useState({}); // 그룹 의존성 {grpCd: [가능 opts...]} (서버 조회 실패 시 빈 맵=전체 렌더)
   const [variantFailed, setVariantFailed] = useState(false); // true 는 판매하지 않는 조합, 'error' 는 투썸 확인 실패(주문서 저장은 허용)
   const [optionsError, setOptionsError] = useState('');
-  const orderAvailable = true; // 마감 개념 제거 — 항상 주문 가능
   const [menuSearchQuery, setMenuSearchQuery] = useState(''); // 메뉴 검색어
   const [visibleMenuCount, setVisibleMenuCount] = useState(MENU_BATCH_SIZE);
 
@@ -78,9 +95,11 @@ const OrderPage = ({ onAddTeamMember }) => {
   const [isCartLoading, setIsCartLoading] = useState(false); // 주문~장바구니 통합 처리 중
 
   const [, setRepInfo] = useState(null);
-  const [isStoreOpen, setIsStoreOpen] = useState(false); // 폐점 게이팅용 개점 여부 (조회 실패 시 false=폐점 취급)
+  const [isStoreOpen, setIsStoreOpen] = useState(null); // 확인 전이거나 확인하지 못했으면 null
+  const [isRepInfoOpen, setIsRepInfoOpen] = useState(false);
   const [repModalMode, setRepModalMode] = useState(null); // 'login' | 'setup' | 'change' | null
   const [repList, setRepList] = useState([]); // GET /api/reps
+  const [isRepListReady, setIsRepListReady] = useState(false); // 대표 0명과 아직 읽지 못한 상태를 구분한다
   const [repSelectOpen, setRepSelectOpen] = useState(false);
   const [selectedTargetRepId, setSelectedTargetRepId] = useState(null);
   const [pendingOrder, setPendingOrder] = useState(null);
@@ -102,9 +121,10 @@ const OrderPage = ({ onAddTeamMember }) => {
   departmentRef.current = selectedDepartmentId;
   const latestTeamRef = useRef('');
 
-  // 주문 폼 ref (수정 모드 시 스크롤용)
-  const orderFormRef = useRef(null);
   const menuSentinelRef = useRef(null);
+  const pickedMenuRef = useRef(null);
+  const pickerRef = useRef(null);
+  const isWide = useMediaQuery('(min-width: 1024px)'); // 이 폭부터 옵션을 목록 오른쪽에 고정한다
 
   // 커스텀 모달 훅
   const {
@@ -131,6 +151,7 @@ const OrderPage = ({ onAddTeamMember }) => {
   useEffect(() => {
     if (!selectedDepartmentId) return undefined;
     setRepList([]);
+    setIsRepListReady(false);
     loadData();
     loadRepList();
     resetOrderForm();
@@ -185,6 +206,7 @@ const OrderPage = ({ onAddTeamMember }) => {
       const list = await repAPI.list(selectedDepartmentId) || [];
       if (departmentRef.current !== selectedDepartmentId) return list;
       setRepList(list);
+      setIsRepListReady(true);
       setSelectedTargetRepId((current) => {
         const selected = list.find((rep) => rep.id === current && rep.twosomeStatus === 'ACTIVE');
         return selected?.id || list.find((rep) => rep.twosomeStatus === 'ACTIVE')?.id || null;
@@ -227,22 +249,17 @@ const OrderPage = ({ onAddTeamMember }) => {
     const [category, menus] = entry;
     const menu = menus.find((item) => item.id === order.twosomeMenuId);
 
-    setIsCartLoading(true);
     setSelectedCategory(category);
     setMenuSearchQuery('');
-    try {
-      const options = await handleTwosomeMenuSelect(
-        menu.id.toString(), menu.menuCd, menu.midCd, order.personalOption);
-      if (!options?.parsed) {
-        showAlert('이전 주문의 옵션을 불러오지 못했습니다. 잠시 후 다시 시도해주세요.');
-        return;
-      }
-      setLatestOrder(null);
-      showAlert('이전 주문에 저장되지 않은 옵션이 있어 현재 메뉴의 옵션을 불러왔습니다. 선택 옵션과 퍼스널 옵션을 확인한 후 주문 버튼을 눌러주세요.');
-      orderFormRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
-    } finally {
-      setIsCartLoading(false);
+    const options = await handleTwosomeMenuSelect(
+      menu.id.toString(), menu.menuCd, menu.midCd, order.personalOption);
+    if (options === undefined) return;
+    if (!options?.parsed) {
+      showAlert('이전 주문의 옵션을 불러오지 못했습니다. 잠시 후 다시 시도해주세요.');
+      return;
     }
+    setLatestOrder(null);
+    showAlert('이전 주문에 저장되지 않은 옵션이 있어 현재 메뉴의 옵션을 불러왔습니다. 선택 옵션과 퍼스널 옵션을 확인한 후 주문 버튼을 눌러주세요.');
   };
 
   const reorderMenu = Object.values(twosomeMenus).flat().find((menu) => menu.id === latestOrder?.twosomeMenuId);
@@ -273,7 +290,6 @@ const OrderPage = ({ onAddTeamMember }) => {
       variantOpts: latestOrder.variantOpts || null,
       cstmInfo: latestOrder.cstmInfo || null,
     };
-    setIsReorderModalOpen(false);
     await submitOrder(orderData, latestOrder.menuName);
   };
 
@@ -303,7 +319,7 @@ const OrderPage = ({ onAddTeamMember }) => {
   // 주문하기 (투썸 메뉴 고정)
   const handleOrder = async () => {
     if (!selectedTeam || !selectedTwosomeMenu) {
-      showAlert('이름과 메뉴를 선택해주세요.');
+      showAlert(selectedTwosomeMenu ? '주문자를 먼저 선택해주세요.' : '메뉴를 선택해주세요.');
       return;
     }
 
@@ -369,10 +385,25 @@ const OrderPage = ({ onAddTeamMember }) => {
         new: { menuName, option: orderData.personalOption },
         newOrderData: orderData,
       });
+      setIsReorderModalOpen(false);
       setIsOrderChangeModalOpen(true);
       return;
     }
     await createOrderAndMaybeCart(orderData);
+  };
+
+  // 저장하는 동안 창을 먼저 닫으면 1초 넘게 빈 화면이 된다. 저장이 끝나거나 실패한 뒤에 닫는다
+  const closeOrderDialogs = () => {
+    setIsReorderModalOpen(false);
+    setIsOrderChangeModalOpen(false);
+    setIsCombinedResultOpen(false);
+  };
+
+  // 담을 곳을 확인하는 데도 1초 넘게 걸려 저장됐다는 것부터 알린다
+  const showSaved = () => {
+    closeOrderDialogs();
+    setCombinedResult({ cartOutcome: { type: 'checking' } });
+    setIsCombinedResultOpen(true);
   };
 
   const createOrderAndMaybeCart = async (newOrderData) => {
@@ -380,11 +411,13 @@ const OrderPage = ({ onAddTeamMember }) => {
     setCartNotice('');
     try {
       const createdOrder = await orderAPI.create(newOrderData);
+      showSaved();
       resetSubmittedForm(newOrderData.teamId);
       await prepareCartOutcome(createdOrder);
       loadOrders();
     } catch (err) {
       await loadOrders(); // 저장되고 응답만 못 받았을 수 있어 실제 상태를 다시 읽는다
+      closeOrderDialogs();
       showAlert(err.status >= 400 && err.status < 500
         ? err.detail || err.message
         : '주문이 저장됐는지 확인하지 못했습니다. 내역을 확인하고, 주문이 없을 때만 다시 주문해주세요.');
@@ -394,9 +427,14 @@ const OrderPage = ({ onAddTeamMember }) => {
   };
 
   const prepareCartOutcome = async (createdOrder) => {
+    if (!createdOrder) { // 바꾼 주문이 그사이 목록에서 사라졌거나, 목록을 읽지 못했다(null)
+      setCombinedResult({ cartOutcome: { type: createdOrder === null ? 'orders-unknown' : 'no-items' } });
+      setIsCombinedResultOpen(true);
+      return;
+    }
     const storeOpen = await loadStoreOpen();
     if (!storeOpen) {
-      setCombinedResult({ cartOutcome: { type: 'store-closed' } });
+      setCombinedResult({ cartOutcome: { type: storeOpen === null ? 'store-unknown' : 'store-closed' } });
       setIsCombinedResultOpen(true);
       return;
     }
@@ -407,7 +445,7 @@ const OrderPage = ({ onAddTeamMember }) => {
       setIsCombinedResultOpen(true);
       return;
     }
-    // 누를 때 버튼에 보인 대표면 바로 담고, 다르면 아래에서 대표를 확인받는다
+    // 누를 때 화면에 로그인 상태로 보인 대표 한 명이면 바로 담고, 다르면 아래에서 대표를 확인받는다
     const [rep] = latestReps;
     if (latestReps.length === 1 && rep.twosomeStatus === 'ACTIVE'
       && repList.some((shown) => shown.id === rep.id && shown.twosomeStatus === 'ACTIVE')) {
@@ -421,6 +459,7 @@ const OrderPage = ({ onAddTeamMember }) => {
       return;
     }
     if (latestReps.length === 0) {
+      setIsCombinedResultOpen(false);
       setPendingCartOrder(createdOrder);
       resetRepForm('', createdOrder.teamId);
       setRepModalMode('setup');
@@ -433,6 +472,7 @@ const OrderPage = ({ onAddTeamMember }) => {
       setIsCombinedResultOpen(true);
       return;
     }
+    setIsCombinedResultOpen(false);
     setPendingOrder(createdOrder);
     setRepSelectOpen(true);
   };
@@ -440,6 +480,7 @@ const OrderPage = ({ onAddTeamMember }) => {
   const executeCartForRep = async (rep, createdOrder) => {
     if (!createdOrder) return;
     setIsCartLoading(true);
+    setCombinedResult({ cartOutcome: { type: 'adding', owner: rep.name } });
     try {
       const outcome = await addOrdersToCart(rep.id, [createdOrder]);
       setCombinedResult({ cartOutcome: { ...outcome, owner: rep.name } });
@@ -466,6 +507,7 @@ const OrderPage = ({ onAddTeamMember }) => {
     const order = pendingOrder;
     setRepSelectOpen(false);
     setPendingOrder(null);
+    setIsCombinedResultOpen(true); // 투썸 응답까지 몇 초 걸려 진행 중임을 먼저 보여준다
     await executeCartForRep(rep, order);
   };
 
@@ -476,15 +518,11 @@ const OrderPage = ({ onAddTeamMember }) => {
     setIsCombinedResultOpen(true);
   };
 
-  const handleOrderAddConfirm = async () => {
-    setIsOrderChangeModalOpen(false);
-    await createOrderAndMaybeCart(orderChangeData.newOrderData);
-  };
+  const handleOrderAddConfirm = () => createOrderAndMaybeCart(orderChangeData.newOrderData);
 
   const handleOrderChangeConfirm = async (existingOrder) => {
     if (!orderChangeData || !existingOrder) return;
     setIsCartLoading(true);
-    setIsOrderChangeModalOpen(false);
     try {
       const { newOrderData } = orderChangeData;
       const updated = await orderAPI.update(existingOrder.id, {
@@ -497,13 +535,14 @@ const OrderPage = ({ onAddTeamMember }) => {
         variantOpts: newOrderData.variantOpts,
         cstmInfo: newOrderData.cstmInfo,
       });
-      resetSubmittedForm(existingOrder.teamId);
       setCartNotice(updated?.cartNotice || '');
-      const freshOrders = await orderAPI.getToday(selectedDepartmentId);
-      if (departmentRef.current === selectedDepartmentId) setOrders(freshOrders);
-      await prepareCartOutcome(freshOrders.find((order) => order.id === existingOrder.id));
+      showSaved();
+      resetSubmittedForm(existingOrder.teamId);
+      const freshOrders = await loadOrders();
+      await prepareCartOutcome(freshOrders && freshOrders.find((order) => order.id === existingOrder.id));
     } catch (err) {
       await loadOrders(); // 처리되고 응답만 못 받았을 수 있어 실제 상태를 다시 읽는다
+      closeOrderDialogs();
       showAlert(err.status >= 400 && err.status < 500
         ? err.message // 이미 취소한 주문처럼 서버가 바꾸지 않고 거절한 경우
         : '주문 변경 결과를 확인하지 못했습니다. 주문 내역과 실제 장바구니를 확인해주세요.');
@@ -518,8 +557,7 @@ const OrderPage = ({ onAddTeamMember }) => {
     setLatestOrder(null);
     latestTeamRef.current = '';
     setSelectedCategory('');
-    setSelectedTwosomeMenu('');
-    setMenuOptions(null);
+    clearMenu();
     setSelectedOpts({});
     setVariantInfo(null);
     setVariantFailed(false);
@@ -535,23 +573,12 @@ const OrderPage = ({ onAddTeamMember }) => {
     if (latestTeamRef.current === String(teamId)) resetOrderForm();
   };
 
-  // 카테고리 선택 시 메뉴 초기화
-  const handleCategorySelect = (category) => {
-    setSelectedCategory(category);
+  // 창을 닫거나 주문 폼을 비울 때 고른 메뉴와 옵션 목록을 비운다. 고른 옵션 값은 다음 메뉴를 고를 때 초기화된다
+  const clearMenu = () => {
+    optionRequestRef.current += 1; // 늦게 온 옵션 응답을 버린다
     setSelectedTwosomeMenu('');
     setMenuOptions(null);
-    setSelectedOpts({});
-    setVariantInfo(null);
-    setOptionsError('');
-    setMenuSearchQuery(''); // 검색어 초기화
-  };
-
-  // 메뉴 검색 처리
-  const handleMenuSearch = (query) => {
-    setMenuSearchQuery(query);
-    if (query.trim()) {
-      setSelectedCategory(''); // 검색 시 카테고리 선택 해제
-    }
+    setOptionsLoading(false);
   };
 
   const normalizeMenuSearchText = (value) => value.toLowerCase().replace(/\s/g, '')
@@ -561,7 +588,6 @@ const OrderPage = ({ onAddTeamMember }) => {
 
   // 검색된 메뉴 목록 (투썸 모드 전용)
   const getSearchedMenus = () => {
-    if (!menuSearchQuery.trim()) return [];
     const menus = Object.entries(twosomeMenus).flatMap(([category, menuList]) => menuList.map((menu) => ({ ...menu, category })));
     const search = (words) => menus.filter((menu) => words.every((word) => normalizeMenuSearchText(menu.menuNm).includes(normalizeMenuSearchText(word))));
     const found = search([menuSearchQuery]);
@@ -570,14 +596,11 @@ const OrderPage = ({ onAddTeamMember }) => {
     return found.length > 0 || words.length === 0 ? found : search(words);
   };
 
-  // 현재 선택된 카테고리의 메뉴 목록 (투썸 메뉴 기준)
-  const getCurrentMenus = () => {
-    if (!selectedCategory) return [];
-    return twosomeMenus[selectedCategory] || [];
-  };
-
-  const visibleMenus = menuSearchQuery.trim() ? getSearchedMenus() : getCurrentMenus();
-  const hasMoreMenus = visibleMenus.length > visibleMenuCount;
+  const categories = Object.keys(twosomeMenus).sort((a, b) => categoryRank(a) - categoryRank(b));
+  const currentCategory = twosomeMenus[selectedCategory] ? selectedCategory : categories[0] || '';
+  const isSearching = Boolean(menuSearchQuery.trim());
+  const visibleMenus = isSearching ? getSearchedMenus() : twosomeMenus[currentCategory] || [];
+  const hasMoreMenus = !loading && visibleMenus.length > visibleMenuCount; // 목록을 그린 뒤에 스크롤 감지를 붙인다
   // 검색어 그대로인 이름이 없으면 온도를 빼고 찾은 결과다. 기본값이 핫인 메뉴를 아이스로 알고 담지 않게 알린다
   const isTemperatureIgnored = /아이스(?!크림)|핫/.test(menuSearchQuery) && visibleMenus.length > 0
     && !normalizeMenuSearchText(visibleMenus[0].menuNm).includes(normalizeMenuSearchText(menuSearchQuery));
@@ -599,38 +622,7 @@ const OrderPage = ({ onAddTeamMember }) => {
     return () => observer.disconnect();
   }, [hasMoreMenus, visibleMenuCount, visibleMenus.length]);
 
-  // 카테고리 목록 (투썸 메뉴만 사용) - 순서 정렬
-  const getCategories = () => {
-    const categoryOrder = [
-      '커피',
-      '음료',
-      '티/티라떼',
-      '아이스크림/빙수',
-      '베이커리',
-      '샌드위치',
-      '샐러드/기타',
-      '홀케이크',
-      '피스케이크',
-      '마카롱',
-      '스낵',
-      '카페용품',
-      '원두/티 상품'
-    ];
-
-    const categories = Object.keys(twosomeMenus);
-    return categories.sort((a, b) => {
-      const indexA = categoryOrder.indexOf(a);
-      const indexB = categoryOrder.indexOf(b);
-      // 둘 다 목록에 없으면 원래 순서 유지
-      if (indexA === -1 && indexB === -1) return 0;
-      // 목록에 없는 카테고리는 맨 뒤로
-      if (indexA === -1) return 1;
-      if (indexB === -1) return -1;
-      return indexA - indexB;
-    });
-  };
-
-  // 투썸 메뉴 카드 클릭 — 품절(판매가능수량 0)이면 안내 후 차단
+  // 투썸 메뉴 줄 클릭. 품절(판매가능수량 0)이면 안내 후 차단
   const handleTwosomeMenuCardClick = (menu) => {
     if (menu.salesPsblQty === 0) {
       showAlert('해당 메뉴는 품절입니다. 다른 메뉴를 선택해주세요.');
@@ -639,10 +631,14 @@ const OrderPage = ({ onAddTeamMember }) => {
     handleTwosomeMenuSelect(menu.id.toString(), menu.menuCd, menu.midCd);
   };
 
-  // 투썸 메뉴 선택 시 서버 기반 옵션 그룹 로드 (기본값 미리 선택)
+  // 투썸 메뉴 선택 시 서버 기반 옵션 그룹 로드 (기본값 미리 선택).
+  // 조회에 실패하면 null, 읽지 못한 옵션이면 parsed 가 false 인 응답,
+  // 기다리는 사이 창을 닫았거나 다른 메뉴나 부서를 골랐으면 undefined 를 돌려준다
   const optionRequestRef = useRef(0);
+  const savedOptionRef = useRef(''); // 다시 시도할 때도 이전 주문의 옵션을 되살린다
   const handleTwosomeMenuSelect = async (menuId, menuCd, midCd = null, savedOptionText = '') => {
     const request = ++optionRequestRef.current;
+    savedOptionRef.current = savedOptionText;
     setSelectedTwosomeMenu(menuId);
     setMenuOptions(null);
     setOptionsLoading(true);
@@ -661,7 +657,8 @@ const OrderPage = ({ onAddTeamMember }) => {
     }
     try {
       const options = await twosomeStoreAPI.getMenuOptions(menuCd, midCd);
-      if (!options || request !== optionRequestRef.current) return null;
+      if (request !== optionRequestRef.current) return undefined;
+      if (!options) return null;
       if (!options.parsed) {
         setMenuOptions(options);
         setOptionsError(options.message || '옵션 정보를 파싱하지 못했습니다.');
@@ -671,9 +668,8 @@ const OrderPage = ({ onAddTeamMember }) => {
       setSelectedOpts(restoreOptionSelections(options, savedOptionText));
       return options;
     } catch (err) {
-      if (request === optionRequestRef.current) {
-        setOptionsError('옵션을 불러오지 못했습니다. 옵션 확인 전에는 실제 장바구니에 담지 않습니다.');
-      }
+      if (request !== optionRequestRef.current) return undefined;
+      setOptionsError('옵션을 불러오지 못했습니다. 다시 시도해주세요.');
       return null;
     } finally {
       if (request === optionRequestRef.current) setOptionsLoading(false);
@@ -999,20 +995,21 @@ const OrderPage = ({ onAddTeamMember }) => {
     return null;
   };
 
-  // 매장 정보는 대표 로그인 여부와 무관하게 조회하며, 실패 시 외부 담기를 차단한다.
+  // 매장 정보는 대표 로그인 여부와 무관하게 조회한다. 주문 직후 확인하지 못하면(null) 장바구니에 담지 않는다
   const loadStoreOpen = async () => {
     try {
-      const info = await twosomeStoreAPI.getStoreInfo();
-      const open = isWithinOrdTime(info);
+      const open = isWithinStoreHours(await twosomeStoreAPI.getStoreInfo());
       setIsStoreOpen(open);
       return open;
     } catch (err) {
-      setIsStoreOpen(false);
-      return false;
+      setIsStoreOpen(null);
+      return null;
     }
   };
 
-  const isWithinOrdTime = (info) => isWithinStoreHours(info);
+  // 문 열기 전부터 켜 둔 화면이 계속 닫힘으로 보이지 않게 한다
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => createVisiblePolling(loadStoreOpen, 60000), []);
 
   useEffect(() => {
     const initializeOrderModeAndStore = async () => {
@@ -1061,8 +1058,7 @@ const OrderPage = ({ onAddTeamMember }) => {
     const order = pendingCartOrder;
     setPendingCartOrder(null);
     setPendingOrder(null);
-    setCombinedResult(null);
-    setIsCombinedResultOpen(false);
+    setIsCombinedResultOpen(true);
     await executeCartForRep({ ...rep, twosomeStatus: 'ACTIVE' }, order);
   };
 
@@ -1148,6 +1144,11 @@ const OrderPage = ({ onAddTeamMember }) => {
     resetRepForm();
   };
 
+  const closeRepTwosomeModal = () => {
+    setRepTwosomeModal(null);
+    setRepCaptcha(null);
+  };
+
   // 이 기기의 대표 로그인만 지운다. 투썸 연동은 유지된다
   const handleRepLogout = () => {
     localStorage.removeItem('repToken');
@@ -1226,249 +1227,139 @@ const OrderPage = ({ onAddTeamMember }) => {
     }
   };
 
-  const activeOrderStep = !selectedTeam ? 0 : !selectedTwosomeMenu ? 1 : 2;
+  const activeReps = repList.filter((rep) => rep.twosomeStatus === 'ACTIVE');
+  // 화면이 아는 매장 상태와 대표 목록으로 담길 곳을 미리 알려 준다. 누르면 prepareCartOutcome 이 다시 확인한다
+  const [orderLabel, orderDestination] = isStoreOpen === false
+    ? ['주문서에 담기', '매장이 닫혀 있어 팀 주문서에만 저장됩니다']
+    : isStoreOpen === null || !isRepListReady
+      ? ['주문하기', '팀 주문서에 저장하고, 담을 수 있으면 장바구니에도 담습니다']
+      : activeReps.length === 0
+        ? ['주문서에 담기', '로그인한 대표가 없어 팀 주문서에 먼저 저장합니다']
+        : repList.length === 1
+          ? ['장바구니에 담기', `${activeReps[0].name} 대표의 투썸 장바구니에 담깁니다`]
+          : ['장바구니에 담기', '담을 대표는 다음 단계에서 고릅니다'];
 
-  const renderMenuCard = (menu) => (
-    <ClickableCard
-      key={menu.id}
-      label={`${menu.menuNm}${menu.salesPsblQty === 0 ? ' 품절' : ''}`}
-      role="radio"
-      aria-label={`${menu.menuNm}${menu.salesPsblQty === 0 ? ' 품절' : ''}`}
-      aria-checked={selectedTwosomeMenu === menu.id.toString()}
-      className={`twosome-card ${selectedTwosomeMenu === menu.id.toString() ? 'selected' : ''} ${menu.salesPsblQty === 0 ? 'sold-out' : ''}`}
-      onClick={() => handleTwosomeMenuCardClick(menu)}
-      isDisabled={!orderAvailable}
-      padding={2}
+  const needsOptions = (menuOptions?.groups || []).length > 0 && !isAllGroupsSelected();
+  const isPriceLoading = optionsLoading || variantLoading
+    || (isAllGroupsSelected() && !variantInfo && !variantFailed);
+  const pickerNotice = optionsError || (variantFailed === 'error'
+    ? '투썸에서 가격을 확인하지 못했습니다. 주문서에 저장해 두면 장바구니에 담을 때 다시 확인합니다.'
+    : variantFailed ? '선택한 옵션 조합은 판매되지 않습니다. 옵션을 다시 선택해주세요.' : '');
+  const customSummary = getCustomSummaryText();
+  const hasCustom = customOptionsStatus === 'success' && variantInfo && customOptions?.hasCustom;
+
+  // 결과 창의 장바구니 줄
+  const cartOutcome = combinedResult?.cartOutcome;
+  const [cartItem] = cartOutcome?.result?.results || [];
+  const isCartDone = cartOutcome?.type === 'cart' && cartOutcome.result.failed === 0;
+  const isCartFailed = cartOutcome?.type === 'cart-failed' || (cartOutcome?.type === 'cart' && !isCartDone);
+  const isRepLoginNeeded = cartOutcome?.type === 'rep-login-required';
+  const cartResultText = {
+    checking: '담을 수 있는지 확인하는 중입니다.',
+    adding: '담는 중입니다. 잠시만 기다려주세요.',
+    cart: isCartDone
+      ? `${cartItem?.menuNm || '주문한 메뉴'} 1건을 담았습니다.${cartItem?.message ? ` (${cartItem.message})` : ''}`
+      : `${cartItem?.menuNm || '주문한 메뉴'} 담기에 실패했습니다. ${cartItem?.message || ''} 다시 담기 전에 내역에서 실제 장바구니를 확인해주세요.`,
+    'cart-failed': `담기에 실패했습니다. ${cartOutcome?.message} 내역에서 실제 장바구니를 확인하고, 담기지 않았으면 일괄 담기해주세요.`,
+    'no-items': '담을 투썸 메뉴가 없습니다.',
+    'orders-unknown': '주문 목록을 확인하지 못해 담지 않았습니다. 내역에서 일괄 담기해주세요.',
+    'store-closed': '매장이 닫혀 있어 담지 않았습니다. 매장이 열리면 내역에서 일괄 담기해주세요.',
+    'store-unknown': '매장이 열려 있는지 확인하지 못해 담지 않았습니다. 잠시 후 내역에서 일괄 담기해주세요.',
+    'local-only': '담지 않았습니다. 나중에 내역에서 일괄 담기할 수 있습니다.',
+    'reps-unknown': '대표 목록을 확인하지 못해 담지 않았습니다. 내역에서 일괄 담기해주세요.',
+    'rep-login-required': cartOutcome?.message || '투썸 로그인이 필요합니다. 로그인하면 방금 주문을 장바구니에 담습니다.',
+  }[cartOutcome?.type];
+
+  const renderPinInput = (label, field, placeholder) => (
+    <TextInput
+      type="password"
+      inputMode="numeric"
+      label={label}
+      placeholder={placeholder}
+      value={repForm[field]}
+      onChange={(value) => setRepForm({ ...repForm, [field]: onlyDigits(value) })}
+      autoComplete="off"
       width="100%"
-    >
-      <VStack gap={2} hAlign="center" width="100%">
-        <MenuThumbnail menu={menu} />
-        <Text weight="semibold" justify="center" className="twosome-card-name">{menu.menuNm}</Text>
-        {menu.category && <Text type="supporting" justify="center">{menu.category}</Text>}
-        {menu.salesPsblQty === 0 && (
-          <HStack gap={1} align="center">
-            <StatusDot variant="error" label="품절" />
-            <Text type="supporting">품절</Text>
-          </HStack>
-        )}
-      </VStack>
-    </ClickableCard>
+    />
   );
 
-  return (
-    <div className="order-page">
-      {(error || menuFailed) && (
-        <Banner
-          status="error"
-          title="주문 정보 확인 실패"
-          description={[error, menuFailed && '메뉴 정보를 불러오지 못했습니다.'].filter(Boolean).join(' ')}
-        />
-      )}
+  const renderPersonSelector = (props) => (
+    <Selector
+      isLabelHidden
+      variant="ghost"
+      value={selectedTeam}
+      onChange={(value) => {
+        if (value === 'ADD_TEAM_MEMBER') {
+          if (onAddTeamMember) onAddTeamMember();
+        } else {
+          handleTeamSelect(value);
+        }
+      }}
+      options={[
+        ...teams.map((team) => ({ value: String(team.id), label: team.name })),
+        { value: 'ADD_TEAM_MEMBER', label: '+ 팀원 추가하기' },
+      ]}
+      presentation="adaptive"
+      {...props}
+    />
+  );
 
-      {/* 주문 폼 */}
-      <div className="order-form-card" ref={orderFormRef}>
-        <VStack gap={4} width="100%">
-          <HStack justify="between" align="end" wrap="wrap" gap={3} width="100%">
-            <VStack gap={1}>
-              <Text type="supporting" color="accent">CJENM커머스부문점</Text>
-              <Heading level={1}>오늘의 커피 주문</Heading>
-              <Text as="p" type="supporting">{new Date().toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul' })}</Text>
-            </VStack>
-            <HStack align="center" gap={2}>
-              <StatusDot
-                variant={isStoreOpen ? 'success' : 'warning'}
-                label={isStoreOpen ? '매장 영업 중' : '매장 닫힘 또는 확인 불가'}
-                isPulsing={isStoreOpen}
-              />
-              <Text weight="medium">{isStoreOpen ? '영업 중 · 실제 장바구니 담기 가능' : '매장 닫힘 · 로컬 주문서만 저장'}</Text>
-            </HStack>
-          </HStack>
-          <Stepper
-            activeStep={activeOrderStep}
-            label="주문 진행"
-            density="compact"
-            horizontalOptions={{ minimumStepWidth: 80, collapsedVariant: 'withLabel' }}
-          >
-            <Step step={0} label="주문자" />
-            <Step step={1} label="메뉴" />
-            <Step step={2} label="옵션·담기" />
-          </Stepper>
-          <Collapsible
-            className="rep-team-summary"
-            trigger={`대표·장바구니 정보 (${repList.length}명)`}
-            defaultIsOpen={false}
-          >
-            <VStack gap={1} paddingBlock={2}>
-              <Text weight="semibold">장바구니 사용 가능 {repList.filter((rep) => rep.twosomeStatus === 'ACTIVE').length}명</Text>
-              <Text type="supporting">{repList.length > 0 ? repList.map((rep) => `${rep.name}(${rep.statusReason})`).join(', ') : '주문 후 대표 등록과 투썸 로그인을 진행할 수 있습니다.'}</Text>
-              {repMe && (
-                <HStack align="center" wrap="wrap" gap={2}>
-                  <Text type="supporting">{repMe.name} 대표로 로그인됨</Text>
-                  <Button label="PIN 변경" variant="secondary" size="sm" onClick={() => setRepModalMode('change')} />
-                  <Button label="대표 로그아웃" variant="ghost" size="sm" onClick={handleRepLogout} />
-                </HStack>
-              )}
-            </VStack>
-          </Collapsible>
+  const renderMenuRow = (menu) => {
+    const isSoldOut = menu.salesPsblQty === 0;
+    return (
+      <ListItem
+        key={menu.id}
+        className={`menu-row ${isSoldOut ? 'sold-out' : ''}`}
+        startContent={<MenuThumbnail menu={menu} />}
+        label={<Text className="menu-row-name">{menu.menuNm}{isSoldOut && <VisuallyHidden> 품절</VisuallyHidden>}</Text>}
+        description={menu.category}
+        endContent={(
+          <Text type={isWide ? 'body' : 'supporting'} color="secondary" hasTabularNumbers className="menu-row-price">
+            {isSoldOut ? '품절' : menu.saleAmt > 0 ? `${menu.saleAmt.toLocaleString()}원` : ''}
+          </Text>
+        )}
+        isSelected={selectedTwosomeMenu === String(menu.id)}
+        onClick={() => handleTwosomeMenuCardClick(menu)}
+      />
+    );
+  };
+
+  const renderPicker = (menu) => (
+    <>
+      <HStack className="picker-head" align="center" gap={3} width="100%">
+        <MenuThumbnail menu={menu} />
+        <VStack gap={0} align="start" className="picker-title">
+          <Heading level={2}>{menu.menuNm}</Heading>
+          {renderPersonSelector({
+            label: '주문자',
+            size: 'sm',
+            controlClassName: 'picker-person',
+            placeholder: '주문자 선택',
+            renderValue: (option) => `${option.label}님 주문`,
+          })}
         </VStack>
-        <div className="order-layout">
-          <div className="order-main">
-        <div className="form-group">
-          <Selector
-            label="주문자 이름 선택"
-            value={selectedTeam}
-            onChange={(value) => {
-              if (value === 'ADD_TEAM_MEMBER') {
-                if (onAddTeamMember) onAddTeamMember();
-              } else {
-                handleTeamSelect(value);
-              }
-            }}
-            options={[
-              ...teams.map((team) => ({ value: String(team.id), label: team.name })),
-              { value: 'ADD_TEAM_MEMBER', label: '+ 팀원 추가하기' },
-            ]}
-            placeholder="선택하세요"
-            presentation="adaptive"
-            isDisabled={!orderAvailable}
-            width="100%"
-          />
-        </div>
+        {!isWide && <IconButton className="picker-close" label="닫기" variant="ghost" icon={<Icon icon="close" />} onClick={clearMenu} />}
+      </HStack>
 
-        {/* 최근 주문 표시 (레거시 CUSTOM 주문은 투썸 메뉴가 아니므로 재주문 불가) */}
-        {latestOrder && orderAvailable && (() => {
-          const latestMode = latestOrder.menuType || 'CUSTOM';
-          const isModeMatch = latestMode === 'TWOSOME';
-
-          return (
-            <Card className={`latest-order-box ${!isModeMatch ? 'disabled' : ''}`} variant="muted" padding={3}>
-              <HStack justify="between" align="center" wrap="wrap" gap={3} width="100%">
-                <VStack gap={1}>
-                  <HStack gap={2}>
-                    <Text type="supporting" color="accent">최근 주문</Text>
-                    <Text type="supporting">{latestMode === 'TWOSOME' ? '투썸 메뉴' : '커스텀'}</Text>
-                    <Text type="supporting">
-                      {(() => {
-                        const date = new Date(latestOrder.orderDate);
-                        return `${date.getMonth() + 1}/${date.getDate()}`;
-                      })()}
-                    </Text>
-                  </HStack>
-                  <Text weight="semibold">{latestOrder.menuName}</Text>
-                  {latestOrder.personalOption && <Text type="supporting">{latestOrder.personalOption}</Text>}
+      {(menuOptions?.groups || []).length > 0 && (
+        <VStack gap={0} className="picker-options">
+          {menuOptions.groups.map((group) => {
+            const name = group.grpNm.replace(/\s*선택$/, ''); // '컵 선택' 처럼 이름에 선택이 붙어 온다
+            return (
+              <HStack key={group.grpCd} align="start" gap={2} className="option-group">
+                <VStack gap={0} className="option-name">
+                  <Text color="secondary">{name}</Text>
+                  {!selectedOpts[group.grpCd] && <Text type="supporting" className="option-required-mark">선택 필요</Text>}
                 </VStack>
-                <Button
-                  label="다시 주문"
-                  variant="secondary"
-                  size="sm"
-                  onClick={handleReorderClick}
-                  isDisabled={!isModeMatch}
-                  title={!isModeMatch ? '투썸 메뉴 기준 주문만 다시 주문할 수 있습니다' : ''}
-                />
-              </HStack>
-            </Card>
-          );
-        })()}
-
-        {/* 투썸 메뉴 선택 - 검색 및 카테고리 선택 */}
-        {loading ? (
-          <div className="loading" role="status">메뉴를 불러오는 중...</div>
-        ) : (
-          <div className="form-group">
-            <label>메뉴 선택 <span className="mode-badge">투썸 메뉴</span></label>
-
-            {/* 메뉴 검색 입력 */}
-            <div className="menu-search-container">
-              <TextInput
-                type="search"
-                label="메뉴 검색"
-                isLabelHidden
-                htmlName="menuSearch"
-                autoComplete="off"
-                placeholder="메뉴 검색 (예: 아메리카노, 라떼)"
-                value={menuSearchQuery}
-                onChange={handleMenuSearch}
-                isDisabled={!orderAvailable}
-                hasClear
-                width="100%"
-              />
-            </div>
-
-            {/* 카테고리 버튼 (검색 중이 아닐 때만 표시) */}
-            {!menuSearchQuery && (
-              <div className="category-buttons">
                 <ToggleButtonGroup
-                  label="메뉴 카테고리"
-                  type="single"
-                  value={selectedCategory || null}
-                  onChange={(value) => value && handleCategorySelect(value)}
-                  isDisabled={!orderAvailable}
-                >
-                  {getCategories().map((category) => (
-                    <ToggleButton
-                      key={category}
-                      value={category}
-                      label={`${category} (${twosomeMenus[category]?.length || 0})`}
-                    />
-                  ))}
-                </ToggleButtonGroup>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* 투썸 메뉴 검색 결과 */}
-        {menuSearchQuery && (
-          <div className="form-group">
-            <label>검색 결과 ({getSearchedMenus().length}건)</label>
-            {isTemperatureIgnored && <Text type="supporting">음료 온도는 메뉴를 고른 뒤 옵션에서 선택해주세요.</Text>}
-            {getSearchedMenus().length === 0 ? (
-              <div className="empty-search-result">
-                '{menuSearchQuery}'에 대한 검색 결과가 없습니다.
-              </div>
-            ) : (
-              <Grid className="twosome-card-grid" role="radiogroup" aria-label="메뉴 선택" columns={{ minWidth: 140, max: 4, repeat: 'fit' }} gap={3}>
-                {visibleMenus.slice(0, visibleMenuCount).map(renderMenuCard)}
-              </Grid>
-            )}
-          </div>
-        )}
-
-        {/* 투썸 메뉴 2단계: 메뉴 선택 (카테고리 선택 후 표시) */}
-        {selectedCategory && (
-          <div className="form-group">
-            <Heading level={2}>{selectedCategory} 메뉴</Heading>
-            <Grid className="twosome-card-grid" role="radiogroup" aria-label="메뉴 선택" columns={{ minWidth: 140, max: 4, repeat: 'fit' }} gap={3}>
-              {visibleMenus.slice(0, visibleMenuCount).map(renderMenuCard)}
-            </Grid>
-          </div>
-        )}
-        {hasMoreMenus && !loading && (
-          <div ref={menuSentinelRef} className="menu-scroll-sentinel" data-testid="menu-scroll-sentinel" aria-hidden="true" />
-        )}
-
-        {/* 투썸 메뉴 옵션 그룹 선택 (서버 기반, 그룹 순서대로) */}
-        {selectedTwosomeMenu && menuOptions && menuOptions.parsed
-          && menuOptions.groups.length > 0 && (
-          <div className="form-group twosome-options">
-            {menuOptions.groups.map((group) => (
-              <VStack key={group.grpCd} gap={2} className="option-group">
-                <Text as="div" weight="semibold">
-                  {group.grpNm} 선택
-                  {group.required && !selectedOpts[group.grpCd] && (
-                    <Text className="option-required-mark"> (필수)</Text>
-                  )}
-                </Text>
-                <ToggleButtonGroup
-                  label={`${group.grpNm} 선택`}
+                  label={name}
                   type="single"
                   value={selectedOpts[group.grpCd] || null}
-                  isDisabled={!orderAvailable}
                   onChange={(value) => {
                     if (!value) return;
                     const next = { ...selectedOpts, [group.grpCd]: value };
-                    const groupIdx = (menuOptions.groups || []).findIndex((item) => item.grpCd === group.grpCd);
-                    (menuOptions.groups || []).slice(groupIdx + 1).forEach((item) => {
+                    const groupIdx = menuOptions.groups.findIndex((item) => item.grpCd === group.grpCd);
+                    menuOptions.groups.slice(groupIdx + 1).forEach((item) => {
                       next[item.grpCd] = resolveAutoSelectOpt(item, next);
                     });
                     setSelectedOpts(next);
@@ -1485,364 +1376,351 @@ const OrderPage = ({ onAddTeamMember }) => {
                     />
                   ))}
                 </ToggleButtonGroup>
-              </VStack>
-            ))}
+              </HStack>
+            );
+          })}
+        </VStack>
+      )}
 
-            {/* 선택 옵션 표시 + 예상 가격 (변형 코드 조회 결과) */}
-            <div className="option-display" style={{ marginTop: '0.5rem' }}>
-              {isAllGroupsSelected() ? (
-                variantFailed ? (
-                  <span className="option-required-mark">{variantFailed === 'error'
-                    ? '투썸에서 가격을 확인하지 못했습니다. 주문서에 저장해 두면 장바구니에 담을 때 다시 확인합니다.'
-                    : '선택한 옵션 조합은 판매되지 않습니다. 옵션을 다시 선택해주세요.'}</span>
-                ) : variantInfo ? (
-                  <>
-                    선택: {getTwosomeOptionString()}
-                    {getCustomOptionString() && ` | ${getCustomOptionString()}`}
-                    {variantInfo.variantMenuNm && ` (${variantInfo.variantMenuNm})`}
-                    {variantInfo.price != null ? (
-                      <span className="variant-price">
-                        {' '}예상 가격: {(variantInfo.price + getCustomTotalPrice()).toLocaleString()}원
-                      </span>
-                    ) : (
-                      <span className="variant-price">가격 정보 없음</span>
-                    )}
-                  </>
-                ) : '옵션 가격 확인 중...'
-              ) : (
-                '옵션을 모두 선택하면 예상 가격이 표시됩니다.'
-              )}
-            </div>
-          </div>
-        )}
+      {hasCustom ? (
+        <Collapsible
+          className="picker-custom"
+          trigger={(
+            <VStack gap={0} align="start">
+              <Text>퍼스널 옵션</Text>
+              <Text type="supporting">
+                {customSummary
+                  ? `${customSummary}, +${getCustomTotalPrice().toLocaleString()}원`
+                  : (customOptions.categories || []).map((category) => category.categoryName).join(', ') || '선택'}
+              </Text>
+            </VStack>
+          )}
+          isOpen={customOptionsOpen}
+          onOpenChange={setCustomOptionsOpen}
+        >
+          <CustomOptionsPanel
+            customOptions={customOptions}
+            selectedCustom={selectedCustom}
+            onChange={setSelectedCustom}
+            onClose={() => setCustomOptionsOpen(false)}
+          />
+        </Collapsible>
+      ) : (
+        <HStack justify="between" align="center" gap={3} className="picker-custom is-status">
+          <VStack gap={0} align="start">
+            <Text>퍼스널 옵션</Text>
+            <Text type="supporting" role="status">
+              {customOptionsStatus === 'error' ? '불러오지 못했습니다'
+                : customOptionsStatus === 'empty' ? '이 메뉴에는 없습니다'
+                  : customOptionsStatus === 'loading' || optionsLoading ? '불러오는 중…'
+                    : pickerNotice ? '지금은 고를 수 없습니다'
+                      : '옵션을 모두 고르면 선택할 수 있습니다'}
+            </Text>
+          </VStack>
+          {customOptionsStatus === 'error' && (
+            <Button label="다시 시도" variant="secondary" size="sm" onClick={() => setCustomOptionsRetry((retry) => retry + 1)} />
+          )}
+        </HStack>
+      )}
 
-        {/* 로딩 상태도 같은 영역을 유지해 주문 버튼 위치가 밀리지 않게 한다 */}
-        {selectedTwosomeMenu && customOptionsStatus !== 'success' && (
-          <div className="form-group twosome-options custom-accordion">
-            {customOptionsStatus === 'loading' ? (
-              <div className="custom-options-status" role="status" aria-live="polite">
-                <span className="custom-options-spinner" aria-hidden="true" />
-                퍼스널 옵션을 불러오는 중…
-              </div>
-            ) : customOptionsStatus === 'error' ? (
-              <div className="custom-options-status is-error" role="alert">
-                <span>퍼스널 옵션을 불러오지 못했습니다.</span>
-                <button
-                  type="button"
-                  className="custom-options-retry"
-                  onClick={() => setCustomOptionsRetry((retry) => retry + 1)}
-                >
-                  다시 시도
-                </button>
-              </div>
-            ) : customOptionsStatus === 'empty' ? (
-              <div className="custom-options-status">퍼스널 옵션 없음</div>
-            ) : (
-              <div className="custom-options-status">
-                {!variantFailed
-                  ? '기본 옵션을 선택하면 퍼스널 옵션을 사용할 수 있습니다.'
-                  : variantFailed === 'error'
-                    ? '투썸에 연결되지 않아 지금은 퍼스널 옵션을 고를 수 없습니다.'
-                    : '선택한 옵션 조합에서는 퍼스널 옵션을 사용할 수 없습니다.'}
-              </div>
+      <VStack gap={3} className="picker-pay">
+        {pickerNotice && (
+          <Banner
+            status="warning"
+            title={pickerNotice}
+            endContent={optionsError && (
+              <Button label="다시 시도" variant="secondary" size="sm" onClick={() => handleTwosomeMenuSelect(String(menu.id), menu.menuCd, menu.midCd, savedOptionRef.current)} />
             )}
-          </div>
+          />
         )}
-
-        {selectedTwosomeMenu && customOptionsStatus === 'success' && variantInfo && customOptions?.hasCustom && (
-          <div className="form-group twosome-options custom-accordion">
-            <Collapsible
-              trigger={getCustomSummaryText()
-                ? `퍼스널 옵션 — ${getCustomSummaryText()} (+${getCustomTotalPrice().toLocaleString()}원)`
-                : '퍼스널 옵션 (선택)'}
-              isOpen={customOptionsOpen}
-              onOpenChange={setCustomOptionsOpen}
-            >
-              <div className="custom-accordion-body">
-                <CustomOptionsPanel
-                  customOptions={customOptions}
-                  selectedCustom={selectedCustom}
-                  onChange={setSelectedCustom}
-                  onClose={() => setCustomOptionsOpen(false)}
-                  disabled={!orderAvailable}
-                />
-              </div>
-            </Collapsible>
-          </div>
-        )}
-
-        {/* 옵션 조회 실패 안내 (기본 코드로 주문 가능) */}
-        {selectedTwosomeMenu && optionsError && (
-          <div className="option-error-notice">{optionsError}</div>
-        )}
-
-        {/* 주문 버튼 (저장 + 투썸 장바구니 담기 통합) */}
+        <HStack justify="between" align="center" gap={3} width="100%" className="picker-price">
+          <Text type="supporting">예상 가격</Text>
+          {!isPriceLoading && !needsOptions && variantInfo?.price != null ? (
+            <Text size="xl" weight="bold" hasTabularNumbers>{(variantInfo.price + getCustomTotalPrice()).toLocaleString()}원</Text>
+          ) : (
+            <Text type="supporting">
+              {isPriceLoading ? '확인 중' : needsOptions ? '옵션을 모두 고르면 표시됩니다'
+                : optionsError || variantFailed === 'error' ? '확인하지 못했습니다' : '가격 정보 없음'}
+            </Text>
+          )}
+        </HStack>
         <Button
           className="order-button"
+          label={optionsError ? '주문하기' : orderLabel}
           variant="primary"
-          onClick={handleOrder}
-          isDisabled={!orderAvailable || isCartLoading}
-          isLoading={isCartLoading}
+          size="lg"
           width="100%"
-          label={!isStoreOpen
-            ? '팀 주문서에 담기 (매장 닫힘)'
-            : repList.filter((rep) => rep.twosomeStatus === 'ACTIVE').length === 1
-              ? `투썸 장바구니 담기 (${repList.find((rep) => rep.twosomeStatus === 'ACTIVE').name} 계정)`
-              : repList.some((rep) => rep.twosomeStatus === 'ACTIVE')
-                ? '대표 선택 후 투썸 장바구니 담기'
-                : '팀 주문서에 담기'}
+          onClick={handleOrder}
+          isDisabled={isCartLoading}
+          isLoading={isCartLoading}
         />
-          </div>
-          <Card
-            className={`order-summary ${!selectedTwosomeMenu ? 'is-empty' : ''}`}
-            aria-label="주문 요약"
-            padding={4}
-            elevation="low"
-          >
-            <VStack gap={3} width="100%">
-              <HStack justify="between" align="center" width="100%">
-                <Heading level={2}>주문 요약</Heading>
-                <Text type="supporting">총 예상 금액</Text>
-              </HStack>
-              <VStack gap={1} width="100%">
-                <Text size="lg" weight="semibold" className="order-summary-menu">
-                  {selectedTwosomeMenu ? getSelectedMenuName() : '메뉴를 선택해주세요'}
-                </Text>
-                {selectedTwosomeMenu && (
-                  <Text as="p" type="supporting" className="order-summary-options">
-                    {[getTwosomeOptionString(), getCustomOptionString()].filter(Boolean).join(' | ')
-                      || (menuOptions?.parsed && menuOptions.groups.length === 0 ? '옵션 없음' : '기본 옵션을 선택해주세요.')}
+        <Text type="supporting" justify={isWide ? 'start' : 'center'} display="block">
+          {optionsError ? '옵션 없이 팀 주문서에 저장합니다. 옵션이 있는 메뉴는 장바구니에 담기지 않습니다' : orderDestination}
+        </Text>
+      </VStack>
+    </>
+  );
+
+  // 새로 읽은 목록에서 빠진 메뉴와 내려가는 중인 창은 마지막으로 보인 내용을 유지한다
+  pickedMenuRef.current = getSelectedMenuInfo() || pickedMenuRef.current;
+  if (selectedTwosomeMenu && pickedMenuRef.current) pickerRef.current = renderPicker(pickedMenuRef.current);
+
+  return (
+    <div className="order-page">
+      {(error || menuFailed) && (
+        <Banner
+          status="error"
+          title="주문 정보 확인 실패"
+          description={[error, menuFailed && '메뉴 정보를 불러오지 못했습니다.'].filter(Boolean).join(' ')}
+        />
+      )}
+
+      <div className="order-layout">
+        <VStack gap={2} className="order-main">
+          <HStack justify="between" align="center" gap={3} width="100%">
+            <VisuallyHidden as="h1">커피 주문</VisuallyHidden>
+            {renderPersonSelector({
+              label: '주문자 이름 선택',
+              size: 'lg',
+              controlClassName: 'orderer',
+              placeholder: '주문자 선택',
+              renderValue: (option) => `${option.label}님 주문`,
+            })}
+            <Button
+              label={isStoreOpen ? '영업 중' : isStoreOpen === null ? '영업 확인 중' : '매장 닫힘'}
+              aria-haspopup="dialog"
+              className="store-status"
+              variant="ghost"
+              size="sm"
+              icon={<StatusDot variant={isStoreOpen ? 'success' : 'neutral'} label="" aria-hidden="true" />}
+              endContent={<Icon icon="chevronDown" />}
+              onClick={() => setIsRepInfoOpen(true)}
+            />
+          </HStack>
+
+          {/* 최근 주문 표시 (레거시 CUSTOM 주문은 투썸 메뉴가 아니므로 재주문 불가) */}
+          {latestOrder && (
+            <Card padding={3}>
+              <HStack justify="between" align="center" gap={3} width="100%">
+                <VStack gap={0} className="recent-order">
+                  <Text type="supporting">
+                    최근 주문 {new Date(latestOrder.orderDate).getMonth() + 1}/{new Date(latestOrder.orderDate).getDate()}
                   </Text>
+                  <Text weight="semibold">{latestOrder.menuName}</Text>
+                  {latestOrder.personalOption && <Text type="supporting">{latestOrder.personalOption}</Text>}
+                  {latestOrder.menuType !== 'TWOSOME' && <Text type="supporting">투썸 메뉴가 아니어서 다시 주문할 수 없습니다</Text>}
+                </VStack>
+                {latestOrder.menuType === 'TWOSOME' && (
+                  // 앞사람 주문을 저장하는 동안 열면, 저장이 끝날 때 이 사람 창까지 닫힌다
+                  <Button label="다시 주문" variant="secondary" size="sm" onClick={handleReorderClick} isDisabled={isCartLoading} />
                 )}
+              </HStack>
+            </Card>
+          )}
+
+          {loading ? (
+            <div className="loading" role="status">메뉴를 불러오는 중...</div>
+          ) : (
+            <>
+              <TextInput
+                type="search"
+                label="메뉴 이름으로 찾기"
+                isLabelHidden
+                htmlName="menuSearch"
+                autoComplete="off"
+                placeholder="메뉴 이름으로 찾기"
+                startIcon="search"
+                size="lg"
+                controlClassName="menu-search"
+                value={menuSearchQuery}
+                onChange={setMenuSearchQuery}
+                hasClear
+                width="100%"
+              />
+              <VStack gap={0}>
+                {isSearching ? (
+                  <VStack gap={0} className="search-status">
+                    <Text type="supporting" role="status">
+                      {visibleMenus.length > 0 ? `검색 결과 ${visibleMenus.length}건` : `'${menuSearchQuery}'에 대한 검색 결과가 없습니다.`}
+                    </Text>
+                    {isTemperatureIgnored && <Text type="supporting">음료 온도는 메뉴를 고른 뒤 옵션에서 선택해주세요.</Text>}
+                  </VStack>
+                ) : categories.length > 0 && (
+                  <TabList role="tablist" aria-label="메뉴 분류" value={currentCategory} onChange={setSelectedCategory} hasDivider isFullBleed>
+                    {categories.map((category) => <Tab key={category} value={category} label={category} panelId="menu-list" />)}
+                  </TabList>
+                )}
+                <VStack id="menu-list" role={isSearching ? 'region' : 'tabpanel'} aria-label={isSearching ? '검색 결과' : currentCategory}>
+                  {visibleMenus.length > 0 && (
+                    <List className="menu-list" hasDividers edge="outset">
+                      {visibleMenus.slice(0, visibleMenuCount).map(renderMenuRow)}
+                    </List>
+                  )}
+                  {hasMoreMenus && (
+                    <div ref={menuSentinelRef} className="menu-scroll-sentinel" data-testid="menu-scroll-sentinel" aria-hidden="true" />
+                  )}
+                </VStack>
               </VStack>
-              {selectedTwosomeMenu && (
-                <Text size="2xl" weight="bold" color="accent" hasTabularNumbers className="order-summary-price">
-                  {optionsLoading
-                    ? '옵션 정보 로딩 중'
-                    : variantLoading
-                      ? '옵션 선택 완료'
-                      : variantInfo
-                        ? (variantInfo.price != null
-                          ? `${(variantInfo.price + getCustomTotalPrice()).toLocaleString()}원`
-                          : '가격 정보 없음')
-                        : variantFailed
-                          ? '가격 정보 없음'
-                          : (menuOptions?.groups || []).length > 0 && !isAllGroupsSelected()
-                            ? '옵션 선택 후 가격 확인'
-                            : '가격 정보 없음'}
-                </Text>
-              )}
-              <VStack gap={1} className="order-summary-destination" width="100%">
-                <Text type="supporting">
-                  {!isStoreOpen
-                    ? '매장 닫힘 · 팀 주문서만 저장'
-                    : repList.filter((rep) => rep.twosomeStatus === 'ACTIVE').length === 1
-                      ? `${repList.find((rep) => rep.twosomeStatus === 'ACTIVE').name} 대표의 투썸 장바구니`
-                      : repList.some((rep) => rep.twosomeStatus === 'ACTIVE')
-                        ? '대표를 선택해 투썸 장바구니에 담기'
-                        : '팀 주문서만 저장'}
-                </Text>
-                <Text type="supporting">{getSelectedTeamName() || '주문자를 선택해주세요'}</Text>
-              </VStack>
-            </VStack>
-          </Card>
-        </div>
+            </>
+          )}
+        </VStack>
+
+        {isWide && (
+          <VStack as="aside" gap={0} className="order-side" aria-label="옵션과 담기">
+            {selectedTwosomeMenu ? pickerRef.current
+              : <Text color="secondary">메뉴를 고르면 옵션과 가격이 여기에 표시됩니다.</Text>}
+          </VStack>
+        )}
       </div>
 
-      {/* 대표 로그인 모달 */}
-      <Modal
-        isOpen={repModalMode === 'login'}
-        onClose={closeRepModal}
-        title="대표 로그인"
-      >
-        <div className="rep-modal-form">
-          <label className="form-label">대표 선택</label>
-          <select
-            value={repForm.memberId}
-            onChange={(e) => setRepForm({ ...repForm, memberId: e.target.value })}
-          >
-            <option value="">선택해주세요</option>
+      {!isWide && (
+        <BottomSheet
+          isOpen={Boolean(selectedTwosomeMenu)}
+          onOpenChange={(isOpen) => { if (!isOpen) clearMenu(); }}
+          label={`${pickedMenuRef.current?.menuNm || ''} 옵션과 담기`}
+          height="hug"
+          padding={0}
+          className="order-sheet"
+        >
+          {pickerRef.current}
+        </BottomSheet>
+      )}
+
+      <Modal isOpen={isRepInfoOpen} onClose={() => setIsRepInfoOpen(false)} title="대표와 장바구니">
+        <Text type="supporting">
+          {isStoreOpen
+            ? '매장이 열려 있어 로그인한 대표의 투썸 장바구니에 담을 수 있습니다.'
+            : isStoreOpen === null
+              ? '영업 여부를 아직 확인하지 못했습니다. 주문할 때 다시 확인합니다.'
+              : '매장이 닫혀 있습니다. 지금 주문하면 팀 주문서에만 저장됩니다.'}
+        </Text>
+        {repList.length > 0 ? (
+          <List hasDividers edge="flush">
             {repList.map((rep) => (
-              <option key={rep.id} value={rep.id}>{rep.name} ({rep.teamName})</option>
+              <ListItem
+                key={rep.id}
+                label={rep.name}
+                description={rep.statusReason}
+                startContent={<StatusDot variant={rep.twosomeStatus === 'ACTIVE' ? 'success' : 'neutral'} label="" aria-hidden="true" />}
+              />
             ))}
-          </select>
-
-          <label className="form-label">PIN (숫자 6자리)</label>
-          <input
-            type="password"
-            inputMode="numeric"
-            value={repForm.pin}
-            onChange={(e) => setRepForm({ ...repForm, pin: e.target.value.replace(/[^0-9]/g, '').slice(0, 6) })}
-            onKeyDown={(e) => e.key === 'Enter' && handleRepLogin()}
-            placeholder="PIN 입력"
-            maxLength={6}
-          />
-
-          <div className="rep-modal-buttons">
-            <button className="rep-auth-btn primary" onClick={handleRepLogin} disabled={repLoading}>
-              {repLoading ? '로그인 중...' : '로그인'}
-            </button>
-            <button className="rep-auth-btn" onClick={() => { resetRepForm(); setRepModalMode('setup'); }}>
-              본인 팀원으로 대표 등록
-            </button>
-          </div>
-        </div>
+          </List>
+        ) : (
+          <Text>
+            {isRepListReady
+              ? '등록된 대표가 없습니다. 주문한 뒤 대표 등록과 투썸 로그인을 진행할 수 있습니다.'
+              : '대표 목록을 아직 확인하지 못했습니다. 주문할 때 다시 확인합니다.'}
+          </Text>
+        )}
+        {repMe && (
+          <VStack gap={2} width="100%">
+            <Text>{repMe.name} 대표로 로그인됨</Text>
+            <HStack justify="end" gap={2} width="100%">
+              <Button label="PIN 변경" variant="secondary" onClick={() => { setIsRepInfoOpen(false); setRepModalMode('change'); }} />
+              <Button label="대표 로그아웃" variant="secondary" onClick={() => { setIsRepInfoOpen(false); handleRepLogout(); }} />
+            </HStack>
+          </VStack>
+        )}
       </Modal>
 
-      <Modal isOpen={repModalMode === 'setup'} onClose={closeRepModal} title="대표 등록 및 PIN 생성">
-        <div className="rep-modal-form">
-          <div className="rep-twosome-guide">
-            {pendingCartOrder && <p>방금 주문은 팀 주문서에 저장했습니다.</p>}
-            <strong>팀 대표로 등록하시겠어요?</strong>
-            <p>본인 팀원을 선택하고 PIN을 설정해 대표로 등록한 뒤, 투썸 로그인을 한 번만 완료하면 주문한 메뉴가 해당 대표의 실제 투썸 장바구니에 담겨요!</p>
-            <p>기존 대표는 새 PIN을 만들 필요 없이 기존 PIN으로 로그인하면 됩니다.</p>
-          </div>
-          <label className="form-label">본인 팀원 선택</label>
-          <select value={repForm.teamMemberId} onChange={(e) => setRepForm({ ...repForm, teamMemberId: e.target.value })}>
-            <option value="">선택해주세요</option>
-            {teams.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}
-          </select>
-          <label className="form-label">새 PIN (숫자 6자리)</label>
-          <input
-            type="password"
-            inputMode="numeric"
-            value={repForm.newPin}
-            onChange={(e) => setRepForm({ ...repForm, newPin: e.target.value.replace(/[^0-9]/g, '').slice(0, 6) })}
-            placeholder="새 PIN"
-            maxLength={6}
+      {/* 대표 로그인, 등록, PIN 변경 */}
+      <Modal isOpen={repModalMode === 'login'} onClose={closeRepModal} title="대표 로그인" purpose="form">
+        <VStack as="form" gap={3} onSubmit={onSubmit(handleRepLogin)}>
+          <Selector
+            label="대표 선택"
+            placeholder="선택해주세요"
+            value={repForm.memberId}
+            onChange={(memberId) => setRepForm({ ...repForm, memberId })}
+            options={repList.map((rep) => ({ value: String(rep.id), label: `${rep.name} (${rep.teamName})` }))}
+            presentation="adaptive"
+            width="100%"
           />
-
-          <label className="form-label">새 PIN 확인</label>
-          <input
-            type="password"
-            inputMode="numeric"
-            value={repForm.newPinConfirm}
-            onChange={(e) => setRepForm({ ...repForm, newPinConfirm: e.target.value.replace(/[^0-9]/g, '').slice(0, 6) })}
-            onKeyDown={(e) => e.key === 'Enter' && handleRepPinSetup()}
-            placeholder="새 PIN 재입력"
-            maxLength={6}
-          />
-
-          <div className="rep-modal-buttons">
-            <button className="rep-auth-btn primary" onClick={handleRepPinSetup} disabled={repLoading}>
-              {repLoading ? '처리 중...' : 'PIN 설정'}
-            </button>
-            <button className="rep-auth-btn" onClick={() => { resetRepForm(); setRepModalMode('login'); }}>
-              로그인으로 돌아가기
-            </button>
-          </div>
-        </div>
+          {renderPinInput('PIN (숫자 6자리)', 'pin', 'PIN 입력')}
+          <HStack gap={2} justify="end" wrap="wrap" width="100%">
+            <Button label="본인 팀원으로 대표 등록" variant="secondary" onClick={() => { resetRepForm(); setRepModalMode('setup'); }} />
+            <Button type="submit" label="로그인" variant="primary" isDisabled={repLoading} isLoading={repLoading} />
+          </HStack>
+        </VStack>
       </Modal>
 
-      {/* PIN 변경 모달 */}
-      <Modal
-        isOpen={repModalMode === 'change'}
-        onClose={closeRepModal}
-        title="PIN 변경"
-      >
-        <div className="rep-modal-form">
-          <label className="form-label">현재 PIN</label>
-          <input
-            type="password"
-            inputMode="numeric"
-            value={repForm.currentPin}
-            onChange={(e) => setRepForm({ ...repForm, currentPin: e.target.value.replace(/[^0-9]/g, '').slice(0, 6) })}
-            placeholder="현재 PIN"
-            maxLength={6}
+      <Modal isOpen={repModalMode === 'setup'} onClose={closeRepModal} title="대표 등록 및 PIN 생성" purpose="form">
+        <VStack as="form" gap={3} onSubmit={onSubmit(handleRepPinSetup)}>
+          {pendingCartOrder && <Text weight="semibold">방금 주문은 팀 주문서에 저장했습니다.</Text>}
+          <Text type="supporting">대표로 등록하고 투썸에 한 번 로그인하면, 주문한 메뉴가 그 대표의 실제 투썸 장바구니에 담깁니다. 이미 대표라면 새 PIN을 만들지 말고 기존 PIN으로 로그인해주세요.</Text>
+          <Selector
+            label="본인 팀원 선택"
+            placeholder="선택해주세요"
+            value={repForm.teamMemberId}
+            onChange={(teamMemberId) => setRepForm({ ...repForm, teamMemberId })}
+            options={teams.map((team) => ({ value: String(team.id), label: team.name }))}
+            presentation="adaptive"
+            width="100%"
           />
-
-          <label className="form-label">새 PIN (숫자 6자리)</label>
-          <input
-            type="password"
-            inputMode="numeric"
-            value={repForm.newPin}
-            onChange={(e) => setRepForm({ ...repForm, newPin: e.target.value.replace(/[^0-9]/g, '').slice(0, 6) })}
-            placeholder="새 PIN"
-            maxLength={6}
-          />
-
-          <label className="form-label">새 PIN 확인</label>
-          <input
-            type="password"
-            inputMode="numeric"
-            value={repForm.newPinConfirm}
-            onChange={(e) => setRepForm({ ...repForm, newPinConfirm: e.target.value.replace(/[^0-9]/g, '').slice(0, 6) })}
-            onKeyDown={(e) => e.key === 'Enter' && handleRepPinChange()}
-            placeholder="새 PIN 재입력"
-            maxLength={6}
-          />
-
-          <div className="rep-modal-buttons">
-            <button className="rep-auth-btn primary" onClick={handleRepPinChange} disabled={repLoading}>
-              {repLoading ? '처리 중...' : 'PIN 변경'}
-            </button>
-            <button className="rep-auth-btn" onClick={closeRepModal}>취소</button>
-          </div>
-        </div>
+          {renderPinInput('새 PIN (숫자 6자리)', 'newPin', '새 PIN')}
+          {renderPinInput('새 PIN 확인', 'newPinConfirm', '새 PIN 재입력')}
+          <HStack gap={2} justify="end" wrap="wrap" width="100%">
+            <Button label="로그인으로 돌아가기" variant="secondary" onClick={() => { resetRepForm(); setRepModalMode('login'); }} />
+            <Button type="submit" label="PIN 설정" variant="primary" isDisabled={repLoading} isLoading={repLoading} />
+          </HStack>
+        </VStack>
       </Modal>
 
-      {/* 대표 투썸 로그인 모달 (수동 캡차 입력) */}
-      <Modal
-        isOpen={repTwosomeModal === 'login'}
-        onClose={() => { setRepTwosomeModal(null); setRepCaptcha(null); }}
-        title="투썸 로그인"
-      >
-        <div className="rep-modal-form">
-          <p className="rep-twosome-guide">
-            투썸 계정으로 로그인합니다. 새 로그인으로 인해 투썸하트 앱이 로그아웃될 수 있습니다.
-          </p>
-          <label className="form-label">투썸 아이디</label>
-          <input
-            type="text"
-            value={repTwosomeForm.loginId}
-            onChange={(e) => setRepTwosomeForm({ ...repTwosomeForm, loginId: e.target.value })}
+      <Modal isOpen={repModalMode === 'change'} onClose={closeRepModal} title="PIN 변경" purpose="form">
+        <VStack as="form" gap={3} onSubmit={onSubmit(handleRepPinChange)}>
+          {renderPinInput('현재 PIN', 'currentPin', '현재 PIN')}
+          {renderPinInput('새 PIN (숫자 6자리)', 'newPin', '새 PIN')}
+          {renderPinInput('새 PIN 확인', 'newPinConfirm', '새 PIN 재입력')}
+          <HStack gap={2} justify="end" width="100%">
+            <Button label="취소" variant="secondary" onClick={closeRepModal} />
+            <Button type="submit" label="PIN 변경" variant="primary" isDisabled={repLoading} isLoading={repLoading} />
+          </HStack>
+        </VStack>
+      </Modal>
+
+      {/* 대표 투썸 로그인 (캡차는 직접 입력) */}
+      <Modal isOpen={repTwosomeModal === 'login'} onClose={closeRepTwosomeModal} title="투썸 로그인" purpose="form">
+        <VStack as="form" gap={3} onSubmit={onSubmit(handleRepTwosomeLogin)}>
+          <Text type="supporting">투썸 계정으로 로그인합니다. 새 로그인으로 인해 투썸하트 앱이 로그아웃될 수 있습니다.</Text>
+          <TextInput
+            label="투썸 아이디"
             placeholder="투썸하트 아이디"
+            value={repTwosomeForm.loginId}
+            onChange={(loginId) => setRepTwosomeForm({ ...repTwosomeForm, loginId })}
             autoComplete="off"
+            hasAutoCorrect={false}
+            hasSpellCheck={false}
+            width="100%"
           />
-          <label className="form-label">패스워드</label>
-          <input
+          <TextInput
             type="password"
-            value={repTwosomeForm.loginPwd}
-            onChange={(e) => setRepTwosomeForm({ ...repTwosomeForm, loginPwd: e.target.value })}
+            label="패스워드"
             placeholder="패스워드"
+            value={repTwosomeForm.loginPwd}
+            onChange={(loginPwd) => setRepTwosomeForm({ ...repTwosomeForm, loginPwd })}
+            width="100%"
           />
-          <div className="twosome-captcha-row">
+          <HStack gap={3} align="center" wrap="wrap" width="100%">
             {repCaptcha ? (
               <img className="twosome-captcha-img" src={repCaptcha.imageBase64} alt="캡차" />
             ) : (
               <div className="twosome-captcha-loading">{repCaptchaFailed ? '캡차를 불러오지 못했습니다.' : '캡차 로딩 중...'}</div>
             )}
-            <button className="rep-auth-btn" onClick={requestRepCaptcha} disabled={repLoading}>
-              캡차 새로고침
-            </button>
-          </div>
-          <label className="form-label">캡차 입력 (6자리 숫자)</label>
-          <input
-            type="text"
+            <Button label="캡차 새로고침" variant="secondary" onClick={requestRepCaptcha} isDisabled={repLoading} />
+          </HStack>
+          <TextInput
             inputMode="numeric"
-            value={repCaptchaAnswer}
-            onChange={(e) => setRepCaptchaAnswer(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))}
-            onKeyDown={(e) => e.key === 'Enter' && handleRepTwosomeLogin()}
+            label="캡차 입력 (6자리 숫자)"
             placeholder="이미지의 숫자 6자리 입력"
-            maxLength={6}
+            value={repCaptchaAnswer}
+            onChange={(value) => setRepCaptchaAnswer(onlyDigits(value))}
+            autoComplete="off"
+            width="100%"
           />
-          <div className="rep-modal-buttons">
-            <button
-              className="rep-auth-btn primary"
-              onClick={handleRepTwosomeLogin}
-              disabled={repLoading || !repCaptcha || !repTwosomeForm.loginId.trim() || !repTwosomeForm.loginPwd}
-            >
-              {repLoading ? '로그인 중...' : '로그인'}
-            </button>
-            <button
-              className="rep-auth-btn"
-              onClick={() => { setRepTwosomeModal(null); setRepCaptcha(null); }}
-              disabled={repLoading}
-            >
-              취소
-            </button>
-          </div>
-        </div>
+          <HStack gap={2} justify="end" width="100%">
+            <Button label="취소" variant="secondary" onClick={closeRepTwosomeModal} isDisabled={repLoading} />
+            <Button type="submit" label="로그인" variant="primary" isDisabled={repLoading} isLoading={repLoading} />
+          </HStack>
+        </VStack>
       </Modal>
 
       <OrderChangeModal
@@ -1864,6 +1742,7 @@ const OrderPage = ({ onAddTeamMember }) => {
         onConfirm={handleReorderConfirm}
         latestOrder={latestOrder}
         needsOptions={reorderNeedsOptions}
+        destination={orderDestination}
         isLoading={isCartLoading}
       />
 
@@ -1878,42 +1757,41 @@ const OrderPage = ({ onAddTeamMember }) => {
       />
 
       <Modal isOpen={isCombinedResultOpen} onClose={() => setIsCombinedResultOpen(false)} title="주문 결과">
-        {combinedResult && (
-          <div className="cart-result">
-            <p className="cart-result-summary">로컬 주문서에 주문 1건을 저장했습니다.</p>
-            {cartNotice && <p className="cart-result-summary">{cartNotice}</p>}
-            {combinedResult.cartOutcome?.type === 'cart' && (
-              <>
-                <p className="cart-result-summary">{combinedResult.cartOutcome.owner}의 실제 투썸 장바구니 반영: 성공 {combinedResult.cartOutcome.result.success}건 / 실패 {combinedResult.cartOutcome.result.failed}건</p>
-                <ul className="cart-result-list">
-                  {(combinedResult.cartOutcome.result.results || []).map((item, index) => (
-                    <li key={`${item.menuCd}-${index}`} className={item.success ? 'cart-result-success' : 'cart-result-failed'}>
-                      <span className="cart-result-status">{item.success ? '성공' : '실패'}</span>
-                      <span className="cart-result-menu">{item.menuNm || item.menuCd}</span>
-                      {item.message && <span className="cart-result-message">({item.message})</span>}
-                    </li>
-                  ))}
-                </ul>
-              </>
+        {/* 목록은 설명을 문자열로 넘기면 한 줄로 자르므로 Text 로 감싼다 */}
+        <List hasDividers edge="flush">
+          <ListItem
+            align="first-line"
+            startContent={<StatusDot variant="success" label="" aria-hidden="true" />}
+            label="팀 주문서"
+            description={<Text type="supporting">주문 1건을 저장했습니다.</Text>}
+          />
+          {cartNotice && (
+            <ListItem
+              align="first-line"
+              startContent={<StatusDot variant="neutral" label="" aria-hidden="true" />}
+              label="바꾸기 전 메뉴"
+              description={<Text type="supporting">{cartNotice}</Text>}
+            />
+          )}
+          <ListItem
+            align="first-line"
+            startContent={(
+              <StatusDot
+                variant={isCartDone ? 'success' : isCartFailed ? 'error' : 'neutral'}
+                isPulsing={['checking', 'adding'].includes(cartOutcome?.type)}
+                label=""
+                aria-hidden="true"
+              />
             )}
-            {combinedResult.cartOutcome?.type === 'no-items' && <p>장바구니에 담을 투썸 주문 항목이 없습니다.</p>}
-            {combinedResult.cartOutcome?.type === 'store-closed' && <p>매장이 닫혀 있어 실제 투썸 장바구니에는 담지 않았습니다. 팀 주문서만 유지하며, 개장 후 내역에서 일괄 담기할 수 있습니다.</p>}
-            {combinedResult.cartOutcome?.type === 'local-only' && <p>팀 주문서만 유지합니다. 실제 투썸 장바구니에는 담지 않았습니다.</p>}
-            {combinedResult.cartOutcome?.type === 'reps-unknown' && <p>대표 목록을 확인하지 못해 실제 투썸 장바구니에는 담지 않았습니다. 내역에서 일괄 담기해주세요.</p>}
-            {combinedResult.cartOutcome?.type === 'rep-login-required' && (
-              <>
-                <p>{combinedResult.cartOutcome.message || `${combinedResult.cartOutcome.owner} 대표의 투썸 로그인이 필요합니다. 로그인 후 방금 주문을 장바구니에 담으시겠습니까?`}</p>
-                <div className="rep-modal-buttons"><button className="rep-auth-btn primary" onClick={handleCombinedLogin}>로그인하기</button><button className="rep-auth-btn" onClick={() => setIsCombinedResultOpen(false)}>취소</button></div>
-              </>
-            )}
-            {combinedResult.cartOutcome?.type === 'cart-failed' && (
-              <>
-                <p className="cart-result-failed">로컬 주문은 저장했지만 {combinedResult.cartOutcome.owner} 장바구니 담기에 실패했습니다: {combinedResult.cartOutcome.message}</p>
-                <p>내역에서 실제 장바구니를 확인하고, 담기지 않았으면 일괄 담기해주세요.</p>
-              </>
-            )}
-          </div>
-        )}
+            label={cartOutcome?.owner ? `${cartOutcome.owner} 대표의 투썸 장바구니` : '투썸 장바구니'}
+            description={<Text type="supporting" role="status">{cartResultText}</Text>}
+          />
+        </List>
+        {/* 확인하는 동안은 잠근다. 대표 선택 창으로 바뀌는 순간 같은 자리의 담기 단추가 눌릴 수 있다 */}
+        <HStack gap={2} justify="end" width="100%">
+          <Button label={isRepLoginNeeded ? '취소' : '확인'} variant={isRepLoginNeeded ? 'secondary' : 'primary'} onClick={() => setIsCombinedResultOpen(false)} isDisabled={cartOutcome?.type === 'checking'} />
+          {isRepLoginNeeded && <Button label="로그인하기" variant="primary" onClick={handleCombinedLogin} />}
+        </HStack>
       </Modal>
 
       {/* 다른 창과 함께 열려도 위에 보이도록 마지막에 둔다 */}

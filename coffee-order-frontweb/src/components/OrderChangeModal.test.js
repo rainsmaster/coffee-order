@@ -23,3 +23,12 @@ test('여러 기존 주문 중 변경 대상을 고르거나 새 메뉴를 추�
   fireEvent.click(screen.getByRole('button', { name: '메뉴 추가' }));
   expect(onAdd).toHaveBeenCalled();
 });
+
+test('바꾸는 동안에는 변경 대상을 다시 고르지 못한다', () => {
+  const onSelectExisting = jest.fn();
+  render(<OrderChangeModal isOpen loading onClose={jest.fn()} onConfirm={jest.fn()} onAdd={jest.fn()}
+    teamName="홍길동" existingOrders={existingOrders} selectedExistingId={10} onSelectExisting={onSelectExisting} />);
+
+  fireEvent.click(screen.getByRole('radio', { name: '카페 라떼' }));
+  expect(onSelectExisting).not.toHaveBeenCalled();
+});
