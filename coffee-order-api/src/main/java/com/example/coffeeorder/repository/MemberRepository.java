@@ -17,5 +17,9 @@ public interface MemberRepository extends JpaRepository<Member, Long> {
 
     Optional<Member> findByTeam_IdAndDelYn(Long teamId, String delYn);
 
+    List<Member> findAllByTeam_IdAndDelYn(Long teamId, String delYn);
+
+    boolean existsByTeam_IdAndDelYn(Long teamId, String delYn);
+
     List<Member> findByTeam_Department_IdAndDelYnOrderByIdAsc(Long departmentId, String delYn);
 }

@@ -97,6 +97,8 @@ public class SuggestionService {
             throw new IllegalArgumentException("삭제된 건의사항입니다.");
         }
 
+        validateSuggestionRequest(request);
+
         if (!pinCrypto.matches(legacyPasswordInput(request.getPassword()),
                 suggestion.getPasswordSalt(), suggestion.getPasswordHash())) {
             throw new IllegalArgumentException("비밀번호가 일치하지 않습니다.");
@@ -203,6 +205,8 @@ public class SuggestionService {
         if ("Y".equals(comment.getDelYn())) {
             throw new IllegalArgumentException("삭제된 댓글입니다.");
         }
+
+        validateCommentRequest(request);
 
         if (!pinCrypto.matches(legacyPasswordInput(request.getPassword()),
                 comment.getPasswordSalt(), comment.getPasswordHash())) {

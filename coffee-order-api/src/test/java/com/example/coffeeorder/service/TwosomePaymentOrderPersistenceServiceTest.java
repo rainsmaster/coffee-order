@@ -44,7 +44,7 @@ class TwosomePaymentOrderPersistenceServiceTest {
         TwosomePaymentOrderPersistenceService service = new TwosomePaymentOrderPersistenceService(
                 attemptRepository, snapshotRepository, externalOrderRepository, itemRepository,
                 attemptOrderRepository, localOrderRepository, orderRepository,
-                new ObjectMapper().findAndRegisterModules());
+                new ObjectMapper().findAndRegisterModules(), new TwosomeOrderHistoryParser());
         PaymentAttempt attempt = new PaymentAttempt();
         attempt.setId(1L);
         attempt.setRepMemberId(42L);
@@ -75,6 +75,7 @@ class TwosomePaymentOrderPersistenceServiceTest {
         Order localOrder = new Order();
         localOrder.setId(100L);
         localOrder.setDelYn("N");
+        localOrder.setVariantMenuCd("A");
         localOrder.setCartReflectedBy(42L);
         when(orderRepository.findById(100L)).thenReturn(Optional.of(localOrder));
 

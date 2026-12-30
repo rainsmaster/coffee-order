@@ -4,7 +4,6 @@ import com.example.coffeeorder.entity.Suggestion;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
-import org.springframework.web.util.HtmlUtils;
 
 import java.time.LocalDateTime;
 
@@ -32,9 +31,9 @@ public class SuggestionResponseDto {
             dto.setContent("");
             dto.setAuthor("");
         } else {
-            dto.setTitle(sanitize(suggestion.getTitle()));
-            dto.setContent(sanitize(suggestion.getContent()));
-            dto.setAuthor(sanitize(suggestion.getAuthor()));
+            dto.setTitle(suggestion.getTitle());
+            dto.setContent(suggestion.getContent());
+            dto.setAuthor(suggestion.getAuthor());
         }
 
         dto.setPinned(suggestion.getPinned());
@@ -44,7 +43,4 @@ public class SuggestionResponseDto {
         return dto;
     }
 
-    private static String sanitize(String value) {
-        return value != null ? HtmlUtils.htmlEscape(value) : null;
-    }
 }

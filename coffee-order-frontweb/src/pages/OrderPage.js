@@ -25,7 +25,7 @@ import CustomOptionsPanel from '../components/CustomOptionsPanel';
 import MenuThumbnail from '../components/MenuThumbnail';
 import Modal from '../components/Modal';
 import useModal from '../hooks/useModal';
-import { isWithinStoreHours } from '../utils/storeHours';
+import { isWithinStoreHours, koreaDateKey } from '../utils/storeHours';
 import { needsOptionConfirmation, restoreOptionSelections } from '../utils/reorderOptions';
 import createVisiblePolling from '../utils/polling';
 import './OrderPage.css';
@@ -53,7 +53,7 @@ const OrderPage = ({ onAddTeamMember }) => {
   const [selectedCustom, setSelectedCustom] = useState({ qty: {}, choices: {} }); // {qty:{key:수량}, choices:{groupKey:choiceKey}}
   const [customOptionsOpen, setCustomOptionsOpen] = useState(false); // 퍼스널 옵션 아코디언 펼침 여부 (기본 접힘)
   const [availableOpts, setAvailableOpts] = useState({}); // 그룹 의존성 {grpCd: [가능 opts...]} (서버 조회 실패 시 빈 맵=전체 렌더)
-  const [variantFailed, setVariantFailed] = useState(false); // 변형 조회 실패 (비정상 옵션 조합)
+  const [variantFailed, setVariantFailed] = useState(false); // true 는 판매하지 않는 조합, 'error' 는 투썸 확인 실패(주문서 저장은 허용)
   const [optionsError, setOptionsError] = useState('');
   const orderAvailable = true; // 마감 개념 제거 — 항상 주문 가능
   const [menuSearchQuery, setMenuSearchQuery] = useState(''); // 메뉴 검색어
@@ -69,6 +69,7 @@ const OrderPage = ({ onAddTeamMember }) => {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [menuFailed, setMenuFailed] = useState(false);
 
   // 주문 통합 결과 모달 상태 (주문 저장 + 장바구니 담기)
   const [combinedResult, setCombinedResult] = useState(null); // {cartOutcome: {...}}
@@ -90,10 +91,16 @@ const OrderPage = ({ onAddTeamMember }) => {
   const [repMe, setRepMe] = useState(null); // GET /api/rep/me (twosomeAccount 등)
   const [repTwosomeModal, setRepTwosomeModal] = useState(null); // 'login' | null
   const [repCaptcha, setRepCaptcha] = useState(null); // {contextId, imageBase64}
+  const [repCaptchaFailed, setRepCaptchaFailed] = useState(false);
   const [repCaptchaAnswer, setRepCaptchaAnswer] = useState('');
   // 통합 로그인 폼: 아이디(등록 계정 있으면 프리필, 수정 가능) + 패스워드(매번 입력) + 캡차
   const [repTwosomeForm, setRepTwosomeForm] = useState({ loginId: '', loginPwd: '' });
 
+
+  // 부서나 팀원을 바꾼 뒤 늦게 온 이전 응답을 버리는 데 사용
+  const departmentRef = useRef(selectedDepartmentId);
+  departmentRef.current = selectedDepartmentId;
+  const latestTeamRef = useRef('');
 
   // 주문 폼 ref (수정 모드 시 스크롤용)
   const orderFormRef = useRef(null);
@@ -112,11 +119,18 @@ const OrderPage = ({ onAddTeamMember }) => {
 
   useEffect(() => {
     setVisibleMenuCount(MENU_BATCH_SIZE);
-  }, [selectedCategory, menuSearchQuery, twosomeMenus]);
+  }, [selectedCategory, menuSearchQuery]);
+
+  // 켜 둔 화면에도 서버가 갱신한 품절과 가격을 반영한다
+  useEffect(() => createVisiblePolling(async (signal) => {
+    setTwosomeMenus(await twosomeMenuAPI.getAll({ signal }) || {});
+    setMenuFailed(false);
+  }, 10 * 60 * 1000), []);
 
   // 데이터 로드 (부서 변경 시 재로드)
   useEffect(() => {
     if (!selectedDepartmentId) return undefined;
+    setRepList([]);
     loadData();
     loadRepList();
     resetOrderForm();
@@ -128,12 +142,13 @@ const OrderPage = ({ onAddTeamMember }) => {
 
   const loadData = () => {
     setError('');
+    setMenuFailed(false);
     setLoading(true);
     setTeams([]);
     setOrders([]);
 
     teamAPI.getAll(selectedDepartmentId)
-      .then((data) => setTeams(data || []))
+      .then((data) => { if (departmentRef.current === selectedDepartmentId) setTeams(data || []); })
       .catch((err) => {
         setError('팀원 정보를 불러오지 못했습니다.');
         console.error(err);
@@ -142,28 +157,33 @@ const OrderPage = ({ onAddTeamMember }) => {
     twosomeMenuAPI.getAll()
       .then((data) => setTwosomeMenus(data || {}))
       .catch((err) => {
-        setError('메뉴 정보를 불러오지 못했습니다.');
+        setMenuFailed(true);
         console.error(err);
       })
       .finally(() => setLoading(false));
 
     orderAPI.getToday(selectedDepartmentId)
-      .then((data) => setOrders(data || []))
+      .then((data) => { if (departmentRef.current === selectedDepartmentId) setOrders(data || []); })
       .catch((err) => console.error('주문 목록 초기 조회 실패:', err));
   };
 
+  // 조회에 실패하면 화면의 목록은 그대로 두고 null 을 돌려준다
   const loadOrders = async (signal) => {
     try {
-      const ordersData = await orderAPI.getToday(selectedDepartmentId, { signal });
-      setOrders(ordersData || []);
+      const ordersData = await orderAPI.getToday(selectedDepartmentId, { signal }) || [];
+      if (departmentRef.current === selectedDepartmentId) setOrders(ordersData);
+      return ordersData;
     } catch (err) {
       if (err.name !== 'AbortError') console.error('주문 목록 새로고침 실패:', err);
+      return null;
     }
   };
 
+  // 조회 실패(null)는 대표 0명과 구분한다
   const loadRepList = async () => {
     try {
       const list = await repAPI.list(selectedDepartmentId) || [];
+      if (departmentRef.current !== selectedDepartmentId) return list;
       setRepList(list);
       setSelectedTargetRepId((current) => {
         const selected = list.find((rep) => rep.id === current && rep.twosomeStatus === 'ACTIVE');
@@ -171,10 +191,8 @@ const OrderPage = ({ onAddTeamMember }) => {
       });
       return list;
     } catch (err) {
-      setRepList([]);
-      setSelectedTargetRepId(null);
       console.error('대표 목록 조회 실패:', err);
-      return [];
+      return null;
     }
   };
 
@@ -182,13 +200,13 @@ const OrderPage = ({ onAddTeamMember }) => {
   const handleTeamSelect = async (teamId) => {
     setSelectedTeam(teamId);
     setLatestOrder(null);
+    latestTeamRef.current = teamId;
 
     if (teamId) {
       try {
         const latest = await orderAPI.getLatestByTeam(teamId);
         // 오늘 주문이 아닌 경우에만 표시 (오늘 주문이면 이미 주문한 것)
-        const today = new Date().toLocaleDateString('sv-SE');
-        if (latest && latest.orderDate !== today) {
+        if (latest && latest.orderDate !== koreaDateKey() && latestTeamRef.current === teamId) {
           setLatestOrder(latest);
         }
       } catch (err) {
@@ -232,6 +250,11 @@ const OrderPage = ({ onAddTeamMember }) => {
 
   const handleReorderConfirm = async () => {
     if (!latestOrder || !selectedTeam) return;
+    if (!reorderMenu && Object.keys(twosomeMenus).length > 0) {
+      setIsReorderModalOpen(false);
+      showAlert('현재 판매 메뉴에서 이전 메뉴를 찾을 수 없습니다. 메뉴를 직접 선택해주세요.');
+      return;
+    }
     if (reorderMenu?.salesPsblQty === 0) {
       setIsReorderModalOpen(false);
       showAlert('이전 메뉴는 현재 품절입니다. 다른 메뉴를 선택해주세요.');
@@ -246,27 +269,12 @@ const OrderPage = ({ onAddTeamMember }) => {
       teamId: parseInt(selectedTeam, 10),
       twosomeMenuId: latestOrder.twosomeMenuId,
       personalOption: latestOrder.personalOption || null,
-      orderDate: new Date().toLocaleDateString('sv-SE'),
       variantMenuCd: latestOrder.variantMenuCd || null,
       variantOpts: latestOrder.variantOpts || null,
       cstmInfo: latestOrder.cstmInfo || null,
     };
-    const existingOrders = orders.filter((order) => order.teamId === orderData.teamId);
     setIsReorderModalOpen(false);
-    setLatestOrder(null);
-    if (existingOrders.length > 0) {
-      setOrderChangeData({
-        teamName: getSelectedTeamName(),
-        existingOrders,
-        selectedExistingId: existingOrders[0].id,
-        new: { menuName: latestOrder.menuName, option: latestOrder.personalOption },
-        newOrderData: orderData,
-      });
-      setIsOrderChangeModalOpen(true);
-      return;
-    }
-    resetOrderForm();
-    await createOrderAndMaybeCart(orderData);
+    await submitOrder(orderData, latestOrder.menuName);
   };
 
   // 재주문 버튼 클릭 시 모달 열기
@@ -299,6 +307,13 @@ const OrderPage = ({ onAddTeamMember }) => {
       return;
     }
 
+    // 메뉴를 고른 뒤 목록이 새로 갱신됐을 수 있다
+    const selectedMenu = getSelectedMenuInfo();
+    if (!selectedMenu || selectedMenu.salesPsblQty === 0) {
+      showAlert('고른 메뉴가 품절됐거나 판매가 끝났습니다. 다른 메뉴를 선택해주세요.');
+      return;
+    }
+
     if (optionsLoading) {
       showAlert('옵션 정보를 불러오는 중입니다. 잠시 후 다시 시도해주세요.');
       return;
@@ -317,50 +332,47 @@ const OrderPage = ({ onAddTeamMember }) => {
         showAlert('모든 옵션을 선택해주세요.');
         return;
       }
-      if (hasGroups && (!variantInfo || variantFailed)) {
-        showAlert('선택한 옵션 조합은 판매되지 않습니다. 옵션을 다시 선택해주세요.');
+      if (hasGroups && !variantInfo && variantFailed !== 'error') {
+        showAlert(variantFailed
+          ? '선택한 옵션 조합은 판매되지 않습니다. 옵션을 다시 선택해주세요.'
+          : '옵션 가격을 확인하는 중입니다. 잠시 후 다시 시도해주세요.');
         return;
       }
     }
 
     const finalOption = [getTwosomeOptionString(), getCustomOptionString()].filter(Boolean).join(' | ');
 
-    const existingOrders = orders.filter((order) => order.teamId === parseInt(selectedTeam, 10));
-    if (existingOrders.length > 0) {
-      setOrderChangeData({
-        existingOrders,
-        selectedExistingId: existingOrders[0].id,
-        teamName: getSelectedTeamName(),
-        new: {
-          menuName: getSelectedMenuName(),
-          option: finalOption || null
-        },
-        newOrderData: {
-          twosomeMenuId: parseInt(selectedTwosomeMenu),
-          personalOption: finalOption || null,
-          variantMenuCd: variantInfo?.variantMenuCd ?? null,
-          variantOpts: getSelectedOptsList().join(',') || null,
-          cstmInfo: customOptions?.hasCustom && variantInfo?.variantMenuCd
-            ? (JSON.stringify(buildCartCstmInfo(variantInfo.variantMenuCd)) || null)
-            : null,
-        }
-      });
-      setIsOrderChangeModalOpen(true);
-      return;
-    }
-
-    await createOrderAndMaybeCart({
+    await submitOrder({
       departmentId: selectedDepartmentId,
-      teamId: parseInt(selectedTeam),
-      twosomeMenuId: parseInt(selectedTwosomeMenu),
+      teamId: parseInt(selectedTeam, 10),
+      twosomeMenuId: parseInt(selectedTwosomeMenu, 10),
       personalOption: finalOption || null,
-      orderDate: new Date().toLocaleDateString('sv-SE'),
       variantMenuCd: variantInfo?.variantMenuCd ?? null,
       variantOpts: getSelectedOptsList().join(',') || null,
       cstmInfo: customOptions?.hasCustom && variantInfo?.variantMenuCd
         ? (JSON.stringify(buildCartCstmInfo(variantInfo.variantMenuCd)) || null)
         : null,
-    });
+    }, getSelectedMenuName());
+  };
+
+  // 오늘 주문이 이미 있는 사람이면 추가할지 바꿀지 먼저 묻는다. 주문 날짜는 서버가 한국 날짜로 정한다
+  const submitOrder = async (orderData, menuName) => {
+    setIsCartLoading(true);
+    const todayOrders = await loadOrders() || orders; // 다른 기기에서 방금 주문했을 수 있다
+    setIsCartLoading(false);
+    const existingOrders = todayOrders.filter((order) => order.teamId === orderData.teamId);
+    if (existingOrders.length > 0) {
+      setOrderChangeData({
+        teamName: getSelectedTeamName(),
+        existingOrders,
+        selectedExistingId: existingOrders[0].id,
+        new: { menuName, option: orderData.personalOption },
+        newOrderData: orderData,
+      });
+      setIsOrderChangeModalOpen(true);
+      return;
+    }
+    await createOrderAndMaybeCart(orderData);
   };
 
   const createOrderAndMaybeCart = async (newOrderData) => {
@@ -368,11 +380,14 @@ const OrderPage = ({ onAddTeamMember }) => {
     setCartNotice('');
     try {
       const createdOrder = await orderAPI.create(newOrderData);
+      resetSubmittedForm(newOrderData.teamId);
       await prepareCartOutcome(createdOrder);
-      resetOrderForm();
       loadOrders();
     } catch (err) {
-      showAlert(err.message || '주문 실패했습니다.');
+      await loadOrders(); // 저장되고 응답만 못 받았을 수 있어 실제 상태를 다시 읽는다
+      showAlert(err.status >= 400 && err.status < 500
+        ? err.detail || err.message
+        : '주문이 저장됐는지 확인하지 못했습니다. 내역을 확인하고, 주문이 없을 때만 다시 주문해주세요.');
     } finally {
       setIsCartLoading(false);
     }
@@ -387,6 +402,24 @@ const OrderPage = ({ onAddTeamMember }) => {
     }
 
     const latestReps = await loadRepList();
+    if (!latestReps) {
+      setCombinedResult({ cartOutcome: { type: 'reps-unknown' } });
+      setIsCombinedResultOpen(true);
+      return;
+    }
+    // 누를 때 버튼에 보인 대표면 바로 담고, 다르면 아래에서 대표를 확인받는다
+    const [rep] = latestReps;
+    if (latestReps.length === 1 && rep.twosomeStatus === 'ACTIVE'
+      && repList.some((shown) => shown.id === rep.id && shown.twosomeStatus === 'ACTIVE')) {
+      await executeCartForRep(rep, createdOrder);
+      return;
+    }
+    // 아래 창은 지금 화면의 부서를 쓴다. 저장하는 동안 부서를 바꿨으면 다른 부서 대표에게 담기므로 묻지 않는다
+    if (departmentRef.current !== selectedDepartmentId) {
+      setCombinedResult({ cartOutcome: { type: 'local-only' } });
+      setIsCombinedResultOpen(true);
+      return;
+    }
     if (latestReps.length === 0) {
       setPendingCartOrder(createdOrder);
       resetRepForm('', createdOrder.teamId);
@@ -394,22 +427,9 @@ const OrderPage = ({ onAddTeamMember }) => {
       return;
     }
 
-    if (latestReps.length === 1) {
-      const rep = latestReps[0];
-      if (rep.twosomeStatus !== 'ACTIVE') {
-        setPendingCartOrder(createdOrder);
-        setCombinedResult({ cartOutcome: { type: 'rep-login-required', owner: rep.name, repId: rep.id } });
-        setIsCombinedResultOpen(true);
-        return;
-      }
-      await executeCartForRep(rep, createdOrder);
-      return;
-    }
-
-    const activeRep = latestReps.find((rep) => rep.twosomeStatus === 'ACTIVE');
-    if (!activeRep) {
+    if (!latestReps.some(({ twosomeStatus }) => twosomeStatus === 'ACTIVE')) {
       setPendingCartOrder(createdOrder);
-      setCombinedResult({ cartOutcome: { type: 'rep-login-required', owner: latestReps[0].name, repId: latestReps[0].id } });
+      setCombinedResult({ cartOutcome: { type: 'rep-login-required', owner: rep.name, repId: rep.id } });
       setIsCombinedResultOpen(true);
       return;
     }
@@ -422,13 +442,6 @@ const OrderPage = ({ onAddTeamMember }) => {
     setIsCartLoading(true);
     try {
       const outcome = await addOrdersToCart(rep.id, [createdOrder]);
-      if (outcome.type === 'cart' && outcome.result?.success > 0) {
-        try {
-          await orderAPI.markCartReflected([createdOrder.id], rep.id);
-        } catch (markErr) {
-          console.error('장바구니 반영 마킹 실패 (무시):', markErr);
-        }
-      }
       setCombinedResult({ cartOutcome: { ...outcome, owner: rep.name } });
     } catch (err) {
       const expired = err.message === 'TWOSOME_SESSION_EXPIRED' || err.message === 'TARGET_REP_SESSION_REQUIRED';
@@ -465,12 +478,7 @@ const OrderPage = ({ onAddTeamMember }) => {
 
   const handleOrderAddConfirm = async () => {
     setIsOrderChangeModalOpen(false);
-    await createOrderAndMaybeCart({
-      ...orderChangeData.newOrderData,
-      departmentId: selectedDepartmentId,
-      teamId: parseInt(selectedTeam, 10),
-      orderDate: new Date().toLocaleDateString('sv-SE'),
-    });
+    await createOrderAndMaybeCart(orderChangeData.newOrderData);
   };
 
   const handleOrderChangeConfirm = async (existingOrder) => {
@@ -488,16 +496,16 @@ const OrderPage = ({ onAddTeamMember }) => {
         variantMenuCd: newOrderData.variantMenuCd,
         variantOpts: newOrderData.variantOpts,
         cstmInfo: newOrderData.cstmInfo,
-      }, selectedDepartmentId);
+      });
+      resetSubmittedForm(existingOrder.teamId);
       setCartNotice(updated?.cartNotice || '');
       const freshOrders = await orderAPI.getToday(selectedDepartmentId);
-      setOrders(freshOrders);
-      resetOrderForm();
+      if (departmentRef.current === selectedDepartmentId) setOrders(freshOrders);
       await prepareCartOutcome(freshOrders.find((order) => order.id === existingOrder.id));
     } catch (err) {
       await loadOrders(); // 처리되고 응답만 못 받았을 수 있어 실제 상태를 다시 읽는다
       showAlert(err.status >= 400 && err.status < 500
-        ? err.message // 마감이나 이미 취소처럼 서버가 바꾸지 않고 거절한 경우
+        ? err.message // 이미 취소한 주문처럼 서버가 바꾸지 않고 거절한 경우
         : '주문 변경 결과를 확인하지 못했습니다. 주문 내역과 실제 장바구니를 확인해주세요.');
     } finally {
       setIsCartLoading(false);
@@ -507,6 +515,8 @@ const OrderPage = ({ onAddTeamMember }) => {
   // 주문 폼 초기화
   const resetOrderForm = () => {
     setSelectedTeam('');
+    setLatestOrder(null);
+    latestTeamRef.current = '';
     setSelectedCategory('');
     setSelectedTwosomeMenu('');
     setMenuOptions(null);
@@ -518,6 +528,11 @@ const OrderPage = ({ onAddTeamMember }) => {
     setCustomOptionsOpen(false);
     setAvailableOpts({});
     setOptionsError('');
+  };
+
+  // 저장하는 동안 다음 사람을 고르기 시작했으면 그대로 둔다
+  const resetSubmittedForm = (teamId) => {
+    if (latestTeamRef.current === String(teamId)) resetOrderForm();
   };
 
   // 카테고리 선택 시 메뉴 초기화
@@ -539,25 +554,20 @@ const OrderPage = ({ onAddTeamMember }) => {
     }
   };
 
-  const normalizeMenuSearchText = (value) => value.toLowerCase()
+  const normalizeMenuSearchText = (value) => value.toLowerCase().replace(/\s/g, '')
     .replaceAll('\uCE78\uB178', '\uCE74\uB178')
-    .replaceAll('\uCE78\uD638', '\uCE74\uB178');
+    .replaceAll('\uCE78\uD638', '\uCE74\uB178')
+    .replaceAll('라테', '라떼');
 
   // 검색된 메뉴 목록 (투썸 모드 전용)
   const getSearchedMenus = () => {
     if (!menuSearchQuery.trim()) return [];
-    const query = normalizeMenuSearchText(menuSearchQuery.trim());
-    const results = [];
-
-    Object.entries(twosomeMenus).forEach(([category, menuList]) => {
-      menuList.forEach((menu) => {
-        if (normalizeMenuSearchText(menu.menuNm).includes(query)) {
-          results.push({ ...menu, category });
-        }
-      });
-    });
-
-    return results;
+    const menus = Object.entries(twosomeMenus).flatMap(([category, menuList]) => menuList.map((menu) => ({ ...menu, category })));
+    const search = (words) => menus.filter((menu) => words.every((word) => normalizeMenuSearchText(menu.menuNm).includes(normalizeMenuSearchText(word))));
+    const found = search([menuSearchQuery]);
+    // 온도는 메뉴 이름이 아니라 옵션이다. 검색어 그대로 없을 때만 온도를 빼고 낱말마다 찾는다
+    const words = menuSearchQuery.replace(/아이스(?!크림)|핫/g, ' ').split(/\s+/).filter(Boolean);
+    return found.length > 0 || words.length === 0 ? found : search(words);
   };
 
   // 현재 선택된 카테고리의 메뉴 목록 (투썸 메뉴 기준)
@@ -568,6 +578,9 @@ const OrderPage = ({ onAddTeamMember }) => {
 
   const visibleMenus = menuSearchQuery.trim() ? getSearchedMenus() : getCurrentMenus();
   const hasMoreMenus = visibleMenus.length > visibleMenuCount;
+  // 검색어 그대로인 이름이 없으면 온도를 빼고 찾은 결과다. 기본값이 핫인 메뉴를 아이스로 알고 담지 않게 알린다
+  const isTemperatureIgnored = /아이스(?!크림)|핫/.test(menuSearchQuery) && visibleMenus.length > 0
+    && !normalizeMenuSearchText(visibleMenus[0].menuNm).includes(normalizeMenuSearchText(menuSearchQuery));
 
   useEffect(() => {
     if (!hasMoreMenus) return undefined;
@@ -627,7 +640,9 @@ const OrderPage = ({ onAddTeamMember }) => {
   };
 
   // 투썸 메뉴 선택 시 서버 기반 옵션 그룹 로드 (기본값 미리 선택)
+  const optionRequestRef = useRef(0);
   const handleTwosomeMenuSelect = async (menuId, menuCd, midCd = null, savedOptionText = '') => {
+    const request = ++optionRequestRef.current;
     setSelectedTwosomeMenu(menuId);
     setMenuOptions(null);
     setOptionsLoading(true);
@@ -646,7 +661,7 @@ const OrderPage = ({ onAddTeamMember }) => {
     }
     try {
       const options = await twosomeStoreAPI.getMenuOptions(menuCd, midCd);
-      if (!options) return null;
+      if (!options || request !== optionRequestRef.current) return null;
       if (!options.parsed) {
         setMenuOptions(options);
         setOptionsError(options.message || '옵션 정보를 파싱하지 못했습니다.');
@@ -656,10 +671,12 @@ const OrderPage = ({ onAddTeamMember }) => {
       setSelectedOpts(restoreOptionSelections(options, savedOptionText));
       return options;
     } catch (err) {
-      setOptionsError('옵션을 불러오지 못했습니다. 옵션 확인 전에는 실제 장바구니에 담지 않습니다.');
+      if (request === optionRequestRef.current) {
+        setOptionsError('옵션을 불러오지 못했습니다. 옵션 확인 전에는 실제 장바구니에 담지 않습니다.');
+      }
       return null;
     } finally {
-      setOptionsLoading(false);
+      if (request === optionRequestRef.current) setOptionsLoading(false);
     }
   };
 
@@ -804,22 +821,12 @@ const OrderPage = ({ onAddTeamMember }) => {
             variantMenuNm: selectedMenu?.menuNm || '',
             price: selectedMenu?.saleAmt ?? null,
           };
-          if (result.price == null) {
-            try {
-              const fallback = await twosomeStoreAPI.resolveVariant(menuOptions.menuCd, []);
-              if (fallback?.variantMenuCd && fallback.price > 0) {
-                result = { ...result, ...fallback };
-              }
-            } catch (ignored) {
-              // 매장 가격이 없는 경우에도 가격 대기 상태로 남기지 않는다.
-            }
-          }
         }
       } catch (err) {
         if (!cancelled) {
           setVariantInfo(null);
           setVariantLoading(false);
-          setVariantFailed(true);
+          setVariantFailed('error'); // 판매하지 않는 조합(true)과 달리 주문서 저장은 막지 않는다
           setCustomOptions(null);
           setCustomOptionsStatus('idle');
           setCustomOptionsOpen(false);
@@ -957,6 +964,7 @@ const OrderPage = ({ onAddTeamMember }) => {
     const items = targetOrders
       .filter((order) => order.menuType === 'TWOSOME' && order.twosomeMenuCode)
       .map((order) => ({
+        orderId: order.id,
         menuCd: order.twosomeMenuCode,
         upMenuCd: order.twosomeMenuCode,
         midCd: findMidCdByOrder(order),
@@ -1020,7 +1028,7 @@ const OrderPage = ({ onAddTeamMember }) => {
         setRepInfo({ id: me.id, name: me.name, teamName: me.teamName });
         setRepTwosomeStatus(session?.status || 'NONE');
       } catch (err) {
-        localStorage.removeItem('repToken');
+        if (err.message === 'AUTH_FAILED') localStorage.removeItem('repToken');
         setRepTwosomeStatus('NONE');
       }
       await storeRequest;
@@ -1032,12 +1040,13 @@ const OrderPage = ({ onAddTeamMember }) => {
   // ==================== 대표 투썸 계정 / 로그인 ====================
 
   const requestRepCaptcha = async () => {
+    setRepCaptcha(null); // 새 그림이 오기 전에 옛 숫자를 입력하지 않게 한다
+    setRepCaptchaAnswer('');
+    setRepCaptchaFailed(false);
     try {
-      const data = await repAPI.twosomeCaptcha();
-      setRepCaptcha(data);
-      setRepCaptchaAnswer('');
+      setRepCaptcha(await repAPI.twosomeCaptcha());
     } catch (err) {
-      showAlert('캡차를 불러오지 못했습니다. 잠시 후 다시 시도해주세요.');
+      setRepCaptchaFailed(true); // 로그인 실패 사유를 덮지 않도록 알림 창 대신 그림 자리에 보여준다
     }
   };
 
@@ -1114,12 +1123,10 @@ const OrderPage = ({ onAddTeamMember }) => {
       } else {
         showAlert(result.message || '투썸 로그인에 실패했습니다.');
         requestRepCaptcha();
-        setRepCaptchaAnswer('');
       }
     } catch (err) {
-      showAlert(err.message || '투썸 로그인에 실패했습니다.');
+      showAlert(err.detail || err.message || '투썸 로그인에 실패했습니다.');
       requestRepCaptcha();
-      setRepCaptchaAnswer('');
     } finally {
       setRepLoading(false);
     }
@@ -1130,14 +1137,22 @@ const OrderPage = ({ onAddTeamMember }) => {
   };
 
   const openRepLoginModal = async (preferredMemberId = null) => {
+    resetRepForm(preferredMemberId);
     setRepModalMode('login');
     const list = await loadRepList();
-    resetRepForm(preferredMemberId || list[0]?.id);
+    setRepForm((form) => ({ ...form, memberId: form.memberId || String(list?.[0]?.id || '') }));
   };
 
   const closeRepModal = () => {
     setRepModalMode(null);
     resetRepForm();
+  };
+
+  // 이 기기의 대표 로그인만 지운다. 투썸 연동은 유지된다
+  const handleRepLogout = () => {
+    localStorage.removeItem('repToken');
+    setRepMe(null);
+    showAlert('대표 로그아웃되었습니다. 투썸 연동은 유지됩니다.');
   };
 
   const handleRepLogin = async () => {
@@ -1155,7 +1170,7 @@ const OrderPage = ({ onAddTeamMember }) => {
         resetRepForm();
         setRepModalMode('setup');
       } else {
-        showAlert(err.message || '로그인에 실패했습니다.');
+        showAlert(err.detail || err.message || '로그인에 실패했습니다.');
       }
     } finally {
       setRepLoading(false);
@@ -1180,7 +1195,7 @@ const OrderPage = ({ onAddTeamMember }) => {
       const result = await repAPI.register(parseInt(repForm.teamMemberId, 10), repForm.newPin);
       await completeRepLogin(result);
     } catch (err) {
-      showAlert(err.message || '대표 등록에 실패했습니다.');
+      showAlert(err.detail || err.message || '대표 등록에 실패했습니다.');
     } finally {
       setRepLoading(false);
     }
@@ -1205,7 +1220,7 @@ const OrderPage = ({ onAddTeamMember }) => {
       showAlert('PIN이 변경되었습니다.');
       closeRepModal();
     } catch (err) {
-      showAlert(err.message || 'PIN 변경에 실패했습니다.');
+      showAlert(err.detail || err.message || 'PIN 변경에 실패했습니다.');
     } finally {
       setRepLoading(false);
     }
@@ -1242,7 +1257,13 @@ const OrderPage = ({ onAddTeamMember }) => {
 
   return (
     <div className="order-page">
-      {error && <Banner status="error" title="주문 정보 확인 실패" description={error} />}
+      {(error || menuFailed) && (
+        <Banner
+          status="error"
+          title="주문 정보 확인 실패"
+          description={[error, menuFailed && '메뉴 정보를 불러오지 못했습니다.'].filter(Boolean).join(' ')}
+        />
+      )}
 
       {/* 주문 폼 */}
       <div className="order-form-card" ref={orderFormRef}>
@@ -1251,7 +1272,7 @@ const OrderPage = ({ onAddTeamMember }) => {
             <VStack gap={1}>
               <Text type="supporting" color="accent">CJENM커머스부문점</Text>
               <Heading level={1}>오늘의 커피 주문</Heading>
-              <Text as="p" type="supporting">{new Date().toLocaleDateString('ko-KR')}</Text>
+              <Text as="p" type="supporting">{new Date().toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul' })}</Text>
             </VStack>
             <HStack align="center" gap={2}>
               <StatusDot
@@ -1280,6 +1301,13 @@ const OrderPage = ({ onAddTeamMember }) => {
             <VStack gap={1} paddingBlock={2}>
               <Text weight="semibold">장바구니 사용 가능 {repList.filter((rep) => rep.twosomeStatus === 'ACTIVE').length}명</Text>
               <Text type="supporting">{repList.length > 0 ? repList.map((rep) => `${rep.name}(${rep.statusReason})`).join(', ') : '주문 후 대표 등록과 투썸 로그인을 진행할 수 있습니다.'}</Text>
+              {repMe && (
+                <HStack align="center" wrap="wrap" gap={2}>
+                  <Text type="supporting">{repMe.name} 대표로 로그인됨</Text>
+                  <Button label="PIN 변경" variant="secondary" size="sm" onClick={() => setRepModalMode('change')} />
+                  <Button label="대표 로그아웃" variant="ghost" size="sm" onClick={handleRepLogout} />
+                </HStack>
+              )}
             </VStack>
           </Collapsible>
         </VStack>
@@ -1393,6 +1421,7 @@ const OrderPage = ({ onAddTeamMember }) => {
         {menuSearchQuery && (
           <div className="form-group">
             <label>검색 결과 ({getSearchedMenus().length}건)</label>
+            {isTemperatureIgnored && <Text type="supporting">음료 온도는 메뉴를 고른 뒤 옵션에서 선택해주세요.</Text>}
             {getSearchedMenus().length === 0 ? (
               <div className="empty-search-result">
                 '{menuSearchQuery}'에 대한 검색 결과가 없습니다.
@@ -1463,7 +1492,9 @@ const OrderPage = ({ onAddTeamMember }) => {
             <div className="option-display" style={{ marginTop: '0.5rem' }}>
               {isAllGroupsSelected() ? (
                 variantFailed ? (
-                  <span className="option-required-mark">선택한 옵션 조합은 판매되지 않습니다. 옵션을 다시 선택해주세요.</span>
+                  <span className="option-required-mark">{variantFailed === 'error'
+                    ? '투썸에서 가격을 확인하지 못했습니다. 주문서에 저장해 두면 장바구니에 담을 때 다시 확인합니다.'
+                    : '선택한 옵션 조합은 판매되지 않습니다. 옵션을 다시 선택해주세요.'}</span>
                 ) : variantInfo ? (
                   <>
                     선택: {getTwosomeOptionString()}
@@ -1508,9 +1539,11 @@ const OrderPage = ({ onAddTeamMember }) => {
               <div className="custom-options-status">퍼스널 옵션 없음</div>
             ) : (
               <div className="custom-options-status">
-                {variantFailed
-                  ? '선택한 옵션 조합에서는 퍼스널 옵션을 사용할 수 없습니다.'
-                  : '기본 옵션을 선택하면 퍼스널 옵션을 사용할 수 있습니다.'}
+                {!variantFailed
+                  ? '기본 옵션을 선택하면 퍼스널 옵션을 사용할 수 있습니다.'
+                  : variantFailed === 'error'
+                    ? '투썸에 연결되지 않아 지금은 퍼스널 옵션을 고를 수 없습니다.'
+                    : '선택한 옵션 조합에서는 퍼스널 옵션을 사용할 수 없습니다.'}
               </div>
             )}
           </div>
@@ -1616,23 +1649,6 @@ const OrderPage = ({ onAddTeamMember }) => {
         </div>
       </div>
 
-      {/* Alert 모달 */}
-      <AlertModal
-        isOpen={isAlertOpen}
-        onClose={closeAlert}
-        message={alertConfig.message}
-        title={alertConfig.title}
-      />
-
-      {/* Confirm 모달 */}
-      <ConfirmModal
-        isOpen={isConfirmOpen}
-        onClose={closeConfirm}
-        onConfirm={confirmConfig.onConfirm}
-        message={confirmConfig.message}
-        title={confirmConfig.title}
-      />
-
       {/* 대표 로그인 모달 */}
       <Modal
         isOpen={repModalMode === 'login'}
@@ -1676,6 +1692,7 @@ const OrderPage = ({ onAddTeamMember }) => {
       <Modal isOpen={repModalMode === 'setup'} onClose={closeRepModal} title="대표 등록 및 PIN 생성">
         <div className="rep-modal-form">
           <div className="rep-twosome-guide">
+            {pendingCartOrder && <p>방금 주문은 팀 주문서에 저장했습니다.</p>}
             <strong>팀 대표로 등록하시겠어요?</strong>
             <p>본인 팀원을 선택하고 PIN을 설정해 대표로 등록한 뒤, 투썸 로그인을 한 번만 완료하면 주문한 메뉴가 해당 대표의 실제 투썸 장바구니에 담겨요!</p>
             <p>기존 대표는 새 PIN을 만들 필요 없이 기존 PIN으로 로그인하면 됩니다.</p>
@@ -1793,7 +1810,7 @@ const OrderPage = ({ onAddTeamMember }) => {
             {repCaptcha ? (
               <img className="twosome-captcha-img" src={repCaptcha.imageBase64} alt="캡차" />
             ) : (
-              <div className="twosome-captcha-loading">캡차 로딩 중...</div>
+              <div className="twosome-captcha-loading">{repCaptchaFailed ? '캡차를 불러오지 못했습니다.' : '캡차 로딩 중...'}</div>
             )}
             <button className="rep-auth-btn" onClick={requestRepCaptcha} disabled={repLoading}>
               캡차 새로고침
@@ -1882,12 +1899,7 @@ const OrderPage = ({ onAddTeamMember }) => {
             {combinedResult.cartOutcome?.type === 'no-items' && <p>장바구니에 담을 투썸 주문 항목이 없습니다.</p>}
             {combinedResult.cartOutcome?.type === 'store-closed' && <p>매장이 닫혀 있어 실제 투썸 장바구니에는 담지 않았습니다. 팀 주문서만 유지하며, 개장 후 내역에서 일괄 담기할 수 있습니다.</p>}
             {combinedResult.cartOutcome?.type === 'local-only' && <p>팀 주문서만 유지합니다. 실제 투썸 장바구니에는 담지 않았습니다.</p>}
-            {combinedResult.cartOutcome?.type === 'no-reps' && (
-              <>
-                <p>로컬 주문서에 저장했습니다. 실제 투썸플레이스 앱 장바구니에 저장하려면 로그인이 필요합니다. 로그인 하시겠습니까?</p>
-                <div className="rep-modal-buttons"><button className="rep-auth-btn primary" onClick={handleCombinedLogin}>로그인하기</button><button className="rep-auth-btn" onClick={() => setIsCombinedResultOpen(false)}>취소</button></div>
-              </>
-            )}
+            {combinedResult.cartOutcome?.type === 'reps-unknown' && <p>대표 목록을 확인하지 못해 실제 투썸 장바구니에는 담지 않았습니다. 내역에서 일괄 담기해주세요.</p>}
             {combinedResult.cartOutcome?.type === 'rep-login-required' && (
               <>
                 <p>{combinedResult.cartOutcome.message || `${combinedResult.cartOutcome.owner} 대표의 투썸 로그인이 필요합니다. 로그인 후 방금 주문을 장바구니에 담으시겠습니까?`}</p>
@@ -1903,6 +1915,21 @@ const OrderPage = ({ onAddTeamMember }) => {
           </div>
         )}
       </Modal>
+
+      {/* 다른 창과 함께 열려도 위에 보이도록 마지막에 둔다 */}
+      <AlertModal
+        isOpen={isAlertOpen}
+        onClose={closeAlert}
+        message={alertConfig.message}
+        title={alertConfig.title}
+      />
+      <ConfirmModal
+        isOpen={isConfirmOpen}
+        onClose={closeConfirm}
+        onConfirm={confirmConfig.onConfirm}
+        message={confirmConfig.message}
+        title={confirmConfig.title}
+      />
     </div>
   );
 };

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Button } from '@astryxdesign/core/Button';
 import { Tab, TabList } from '@astryxdesign/core/TabList';
 import { TextInput } from '@astryxdesign/core/TextInput';
@@ -22,7 +22,7 @@ const ManagePage = ({ initialTab }) => {
   const [departments, setDepartments] = useState([]);
   const [twosomeSession, setTwosomeSession] = useState(null);
   const [twosomeHealth, setTwosomeHealth] = useState(null);
-  const [menuRefreshDiff, setMenuRefreshDiff] = useState(null);
+  const [menuRefreshDiff, setMenuRefreshDiff] = useState(undefined); // null 은 갱신 기록 없음, undefined 는 조회하지 못한 상태
   const [storeInfo, setStoreInfo] = useState(null);
   const [showTwosomeLogin, setShowTwosomeLogin] = useState(false);
   const [captcha, setCaptcha] = useState(null);
@@ -40,10 +40,17 @@ const ManagePage = ({ initialTab }) => {
     isAlertOpen, alertConfig, showAlert, closeAlert,
     isConfirmOpen, confirmConfig, showConfirm, closeConfirm,
   } = useModal();
+  const [isSaving, setIsSaving] = useState(false); // 저장 중에 다시 눌러 같은 이름이 두 번 등록되지 않게 한다
+  const departmentRef = useRef(selectedDepartmentId);
+  departmentRef.current = selectedDepartmentId;
 
   useEffect(() => {
     if (initialTab) setActiveTab(initialTab === 'menu' ? 'settings' : initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    setTeams([]); // 새 목록이 오기 전에 이전 부서 팀원을 고치거나 지우지 못하게 한다
+  }, [selectedDepartmentId]);
 
   useEffect(() => {
     if (['department', 'settings'].includes(activeTab) || selectedDepartmentId
@@ -54,18 +61,16 @@ const ManagePage = ({ initialTab }) => {
   const loadData = async () => {
     try {
       if (activeTab === 'team') {
-        setTeams(await teamAPI.getAll(selectedDepartmentId));
+        const list = await teamAPI.getAll(selectedDepartmentId);
+        if (departmentRef.current === selectedDepartmentId) setTeams(list);
       } else if (activeTab === 'department') {
         setDepartments(await departmentAPI.getAll());
       } else if (activeTab === 'admin' && adminToken) {
         await loadTwosomeSession();
       } else if (activeTab === 'settings') {
-        const [info, health, diff] = await Promise.all([
-          twosomeStoreAPI.getStoreInfo(), twosomeStoreAPI.getHealth(), twosomeStoreAPI.getMenuRefreshDiff(),
-        ]);
+        loadMenuRefreshDiff();
+        const info = await twosomeStoreAPI.getStoreInfo();
         setStoreInfo({ ...info, currentlyOpen: isWithinStoreHours(info) });
-        setTwosomeHealth(health);
-        setMenuRefreshDiff(diff && Object.keys(diff).length > 0 ? diff : null);
       }
     } catch (err) {
       showAlert('설정 정보를 불러오지 못했습니다.');
@@ -102,7 +107,7 @@ const ManagePage = ({ initialTab }) => {
   };
 
   const handleDeleteTeam = async (id) => {
-    showConfirm('삭제하시겠습니까?', async () => {
+    showConfirm('대표로 등록된 팀원이면 대표 등록과 투썸 연동도 함께 해제됩니다. 삭제하시겠습니까?', async () => {
       try {
         await teamAPI.delete(id);
         loadData();
@@ -110,6 +115,16 @@ const ManagePage = ({ initialTab }) => {
         showAlert('삭제 실패했습니다.');
       }
     });
+  };
+
+  const handleSave = async () => {
+    if (!formData.name?.trim()) {
+      showAlert(modalType === 'department' ? '부서명을 입력해주세요.' : '이름을 입력해주세요.');
+      return;
+    }
+    setIsSaving(true);
+    await (modalType === 'department' ? handleSaveDepartment() : handleSaveTeam());
+    setIsSaving(false);
   };
 
   // 부서 관리
@@ -147,7 +162,7 @@ const ManagePage = ({ initialTab }) => {
       showAlert('현재 선택된 부서는 삭제할 수 없습니다.');
       return;
     }
-    showConfirm('부서를 삭제하면 해당 부서의 모든 데이터(팀원, 메뉴, 주문, 설정)가 삭제됩니다. 삭제하시겠습니까?', async () => {
+    showConfirm('부서를 삭제하면 부서 목록에서 사라지고 그 부서로는 주문할 수 없습니다. 소속 대표의 등록과 투썸 연동도 해제됩니다. 팀원과 지난 주문 기록은 남습니다. 삭제하시겠습니까?', async () => {
       try {
         await departmentAPI.delete(id);
         loadData();
@@ -170,7 +185,7 @@ const ManagePage = ({ initialTab }) => {
       setAdminToken(result.token);
       setAdminPassword('');
     } catch (err) {
-      showAlert(err.message || '관리자 로그인에 실패했습니다.');
+      showAlert(err.detail || err.message || '관리자 로그인에 실패했습니다.');
     } finally {
       setAdminLoginLoading(false);
     }
@@ -179,6 +194,15 @@ const ManagePage = ({ initialTab }) => {
   const handleAdminLogout = () => {
     localStorage.removeItem('adminToken');
     setAdminToken(null);
+  };
+
+  // 관리자 토큰이 만료됐으면 로그인 화면으로 돌려보낸다
+  const isAdminExpired = (err) => {
+    if (err.message !== 'ADMIN_AUTH_FAILED') return false;
+    setTwosomeNotice('');
+    handleAdminLogout();
+    showAlert(err.detail || '관리자 로그인이 만료되었습니다. 다시 로그인해주세요.');
+    return true;
   };
 
   // ==================== 투썸 연동 (PoC) ====================
@@ -200,6 +224,10 @@ const ManagePage = ({ initialTab }) => {
     } catch (err) {
       console.error('투썸 연동 상태 조회 실패:', err);
     }
+    await loadMenuRefreshDiff();
+  };
+
+  const loadMenuRefreshDiff = async () => {
     try {
       const diff = await twosomeStoreAPI.getMenuRefreshDiff();
       setMenuRefreshDiff(diff && Object.keys(diff).length > 0 ? diff : null);
@@ -236,22 +264,23 @@ const ManagePage = ({ initialTab }) => {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   };
 
-  // 성공 유형의 ok만 본다: "마지막 이벤트가 성공" 규칙이 이미 실패 이력까지 반영함
-  const buildIndicatorSummary = (successType) => {
+  // 성공과 실패는 서로 다른 유형으로 쌓이므로 두 유형의 마지막 시각을 비교한다
+  const buildIndicatorSummary = (successType, failType) => {
     const indicators = twosomeHealth?.indicators || [];
-    const success = indicators.find((i) => i.eventType === successType);
-    const ok = success?.ok ?? true;
-    const lastSuccessAt = success?.lastSuccessAt || null;
-    return { ok, lastSuccessAt };
+    const lastSuccessAt = indicators.find((i) => i.eventType === successType)?.lastSuccessAt || null;
+    const lastFailureAt = indicators.find((i) => i.eventType === failType)?.lastFailureAt || null;
+    return { ok: !lastFailureAt || new Date(lastSuccessAt) >= new Date(lastFailureAt), lastSuccessAt };
   };
 
   const requestCaptcha = async () => {
     setIsTwosomeLoading(true);
+    setCaptcha(null); // 캡차는 1회용이라 새로 받지 못해도 남기지 않는다
+    setTwosomeForm((form) => ({ ...form, answerCd: '' }));
     try {
       const data = await twosomeStoreAPI.requestCaptcha();
       setCaptcha(data);
     } catch (err) {
-      showAlert('캡차를 불러오지 못했습니다. 잠시 후 다시 시도해주세요.');
+      isAdminExpired(err); // 그 밖의 실패는 로그인 실패 사유를 덮지 않도록 그림 자리에 보여준다
     } finally {
       setIsTwosomeLoading(false);
     }
@@ -292,13 +321,12 @@ const ManagePage = ({ initialTab }) => {
         await loadTwosomeHealth();
       } else {
         showAlert(result.message || '로그인에 실패했습니다.');
-        // 캡차는 1회용이므로 새로 발급
-        requestCaptcha();
-        setTwosomeForm({ ...twosomeForm, answerCd: '' });
+        await requestCaptcha();
       }
     } catch (err) {
-      showAlert('로그인 요청 중 오류가 발생했습니다.');
-      requestCaptcha();
+      if (isAdminExpired(err)) return;
+      showAlert(err.detail || '로그인 요청 중 오류가 발생했습니다.');
+      await requestCaptcha();
     } finally {
       setIsTwosomeLoading(false);
     }
@@ -312,7 +340,8 @@ const ManagePage = ({ initialTab }) => {
       await loadTwosomeSession();
       await loadTwosomeHealth();
     } catch (err) {
-      showAlert('로그아웃에 실패했습니다.');
+      if (isAdminExpired(err)) return;
+      showAlert(err.detail || '로그아웃에 실패했습니다.');
     } finally {
       setIsTwosomeLoading(false);
     }
@@ -326,7 +355,8 @@ const ManagePage = ({ initialTab }) => {
       await loadTwosomeSession();
       await loadTwosomeHealth();
     } catch (err) {
-      showAlert(err.message || '메뉴 새로고침에 실패했습니다.');
+      if (isAdminExpired(err)) return;
+      showAlert(err.detail || err.message || '메뉴 새로고침에 실패했습니다.');
       await loadTwosomeSession();
       await loadTwosomeHealth();
     } finally {
@@ -348,7 +378,8 @@ const ManagePage = ({ initialTab }) => {
       await loadTwosomeSession();
       await loadTwosomeHealth();
     } catch (err) {
-      setTwosomeNotice(`자동 로그인 실패: ${err.message || '알 수 없는 오류'}`);
+      if (isAdminExpired(err)) return;
+      setTwosomeNotice(`자동 로그인 실패: ${err.detail || err.message || '알 수 없는 오류'}`);
       await loadTwosomeSession();
       await loadTwosomeHealth();
     } finally {
@@ -441,8 +472,8 @@ const ManagePage = ({ initialTab }) => {
               <div><dt>대상 매장</dt><dd>{storeInfo?.storeNm || 'CJENM커머스부문점'}</dd></div>
               <div><dt>매장 영업시간</dt><dd>{storeInfo?.ordTime || '조회 실패'}</dd></div>
               <div><dt>현재 영업 상태</dt><dd>{storeInfo?.currentlyOpen ? '영업 중 · 실제 장바구니 담기 가능' : '매장 닫힘 또는 확인 불가 · 로컬 주문서만 저장 가능'}<br />주문할 때마다 영업시간을 다시 확인합니다.</dd></div>
-              <div><dt>마지막 메뉴 갱신</dt><dd>{menuRefreshDiff?.executedAt ? `${formatDateTime(menuRefreshDiff.executedAt)} · ${menuRefreshDiff.success ? '성공' : '실패'}` : '갱신 기록 없음'}</dd></div>
-              <div><dt>자동 갱신 일정</dt><dd>관리자 계정으로 매일 오전 8시 30분에 실제 매장 메뉴를 갱신합니다.</dd></div>
+              <div><dt>마지막 메뉴 갱신</dt><dd>{menuRefreshDiff?.executedAt ? `${formatDateTime(menuRefreshDiff.executedAt)} · ${menuRefreshDiff.success ? '성공' : '실패'}` : menuRefreshDiff === null ? '갱신 기록 없음' : '조회 실패'}</dd></div>
+              <div><dt>자동 갱신 일정</dt><dd>관리자 투썸 연동으로 매일 오전 7시 40분부터 오후 8시 40분까지 1시간마다 실제 매장의 메뉴, 가격, 품절을 갱신합니다. 메뉴 옵션은 평일 아침에 나눠 읽어 메뉴마다 한 주에 한 번 확인합니다.</dd></div>
               <div><dt>로컬 주문서</dt><dd>대표 로그인이나 매장 영업 여부와 관계없이 항상 저장할 수 있습니다.</dd></div>
               <div><dt>투썸 장바구니</dt><dd>매장이 닫혀 있으면 외부 담기를 막고, 개장 후 실시간 장바구니 탭에서 미반영 주문을 일괄 담을 수 있습니다.</dd></div>
             </dl>
@@ -517,6 +548,7 @@ const ManagePage = ({ initialTab }) => {
                 {[
                   { label: '자동 로그인', successType: 'AUTO_RELOGIN_SUCCESS', failType: 'AUTO_RELOGIN_FAIL' },
                   { label: '메뉴 배치', successType: 'MENU_SYNC_SUCCESS', failType: 'MENU_SYNC_FAIL' },
+                  { label: '메뉴 옵션', successType: 'MENU_OPTION_SYNC_SUCCESS', failType: 'MENU_OPTION_SYNC_FAIL' },
                   { label: '장바구니', successType: 'CART_ADD_SUCCESS', failType: 'CART_ADD_FAIL' },
                 ].map((row) => {
                   const summary = buildIndicatorSummary(row.successType, row.failType);
@@ -553,7 +585,7 @@ const ManagePage = ({ initialTab }) => {
               </div>
             )}
 
-            <p className="sync-info">관리자 계정은 CJENM커머스부문점의 실제 판매 메뉴를 매일 갱신하는 용도로만 사용합니다. 팀원이 선택하는 실제 장바구니는 각 대표의 계정으로 분리됩니다. 세션은 유휴 시 만료될 수 있습니다.</p>
+            <p className="sync-info">관리자 계정은 CJENM커머스부문점의 실제 판매 메뉴, 옵션, 가격을 조회하는 용도로만 사용합니다. 팀원이 선택하는 실제 장바구니는 각 대표의 계정으로 분리됩니다. 세션은 유휴 시 만료될 수 있습니다.</p>
 
             <div className="twosome-actions">
               {(!twosomeSession || twosomeSession.status !== 'ACTIVE') && !showTwosomeLogin && (
@@ -597,7 +629,7 @@ const ManagePage = ({ initialTab }) => {
                   {captcha ? (
                     <img className="twosome-captcha-img" src={captcha.imageBase64} alt="캡차" />
                   ) : (
-                    <div className="twosome-captcha-loading">캡차 로딩 중...</div>
+                    <div className="twosome-captcha-loading">{isTwosomeLoading ? '캡차 로딩 중...' : '캡차를 불러오지 못했습니다.'}</div>
                   )}
                   <button
                     className="btn-sync btn-secondary"
@@ -708,11 +740,8 @@ const ManagePage = ({ initialTab }) => {
           <div className="modal-buttons">
             <button
               className="btn-primary"
-              onClick={
-                modalType === 'department'
-                  ? handleSaveDepartment
-                  : handleSaveTeam
-              }
+              onClick={handleSave}
+              disabled={isSaving}
             >
               저장
             </button>

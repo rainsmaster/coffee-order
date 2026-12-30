@@ -84,6 +84,8 @@ cd /Users/heogyuseon/Development/coffee-order
 ./mvnw clean package
 ```
 
+서버 시험과 화면 시험을 함께 실행하며, 하나라도 실패하면 빌드가 멈춘다.
+
 ### NAS용 앱 이미지
 
 NAS 아키텍처에 맞춰 `linux/amd64`로 빌드한다.
@@ -98,9 +100,7 @@ docker save -o coffee-order-svc-main-mysql.tar coffee-order-svc:main-mysql
 
 ### OCR 이미지
 
-`docker-compose.yml`은 `./ocr-service`에서 OCR을 빌드하도록 설정돼 있다. NAS에서 직접 빌드하려면 `ocr-service` 디렉터리 전체를 함께 업로드한다.
-
-맥에서 미리 빌드할 수도 있다.
+`docker-compose.yml`은 OCR을 빌드하지 않고 이미 만들어진 이미지(`OCR_IMAGE`)를 사용한다. 수동 배포할 때는 맥에서 이미지를 만들어 NAS에 불러온다.
 
 ```bash
 docker buildx build --platform linux/amd64 \
@@ -138,6 +138,7 @@ cd /Users/heogyuseon/Development/coffee-order
 선택 변수:
 
 - `APP_IMAGE`: 기본값 `coffee-order-svc:main-mysql`
+- `OCR_IMAGE`: 기본값 `coffee-order-ocr:main`
 - `MYSQL_DATABASE`: 기본값 `coffee_order`
 - `MYSQL_USER`: 기본값 `coffee`
 
@@ -154,10 +155,6 @@ openssl rand -base64 32
 ```text
 /volume1/docker/mywebsite/
   docker-compose.yml
-  ocr-service/
-    Dockerfile
-    main.py
-    requirements.txt
   data/
     images/
   scripts/
@@ -195,9 +192,9 @@ MySQL 데이터는 Compose의 `mysql-data` Docker 볼륨에 저장된다. File S
 
 - `DEPLOY=false`: 테스트와 앱·OCR 이미지 빌드만 수행한다.
 - `DEPLOY=true`: 빌드 후 별도 승인 화면을 거쳐 운영 앱·OCR만 교체한다.
-- 이미지 태그는 12자리 Git 커밋 해시다. 기존 이미지를 덮어쓰지 않는다.
+- 이미지 태그는 `12자리 Git 커밋 해시-Jenkins 빌드 번호`다. 같은 커밋을 다시 빌드해도 기존 이미지를 덮어쓰지 않는다.
 - 배포 스크립트는 현재 Compose 프로젝트를 자동으로 찾고 MySQL·Redis의 컨테이너 ID와 저장소가 바뀌지 않았는지 검증한다.
-- `/actuator/health`와 부서 조회 API가 성공해야 배포가 완료된다. 실패하면 이전 앱 이미지로 되돌린다.
+- `/actuator/health`가 정상이고 부서와 메뉴가 1건 이상 조회돼야 배포가 완료된다. 실패하면 이전 앱 이미지로 되돌린다.
 - DB 구조 변경이 있는 배포는 최신 백업과 롤백 가능 여부를 별도로 확인한다. 앱 이미지 롤백이 DB 롤백을 대신하지 않는다.
 
 ### Jenkins 설치
@@ -284,8 +281,8 @@ Jenkins 관리자와 Pipeline 설정 권한은 관리자에게만 허용한다. 
 
 Jenkins를 사용하지 않는 예외 상황의 수동 배포 순서:
 
-1. 앱 이미지 tar와 OCR 관련 파일을 NAS에 업로드한다.
-2. Container Manager에서 이미지를 불러온다.
+1. `docker-build.sh`로 만든 앱과 OCR 이미지 tar 두 개를 NAS에 업로드한다.
+2. Container Manager에서 두 이미지를 불러온다.
 3. 필수 환경 변수를 설정한다.
 4. `/volume1/docker/mywebsite/docker-compose.yml`을 확인한다.
 5. Container Manager 프로젝트를 빌드하고 실행한다.

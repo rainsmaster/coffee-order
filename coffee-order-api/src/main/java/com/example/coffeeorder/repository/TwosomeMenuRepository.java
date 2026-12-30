@@ -2,8 +2,10 @@ package com.example.coffeeorder.repository;
 
 import com.example.coffeeorder.entity.TwosomeMenu;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Optional;
@@ -26,6 +28,12 @@ public interface TwosomeMenuRepository extends JpaRepository<TwosomeMenu, Long> 
             + "AND (m.saleAmt IS NOT NULL OR m.salesPsblQty IS NOT NULL OR m.defaultMenuCd IS NOT NULL) "
             + "ORDER BY m.midNm ASC, m.sortOrd ASC")
     List<TwosomeMenu> findStoreMenus();
+
+    // 옵션만 저장. 메뉴 갱신과 겹쳐도 방금 바뀐 가격과 판매 여부를 되돌리지 않는다
+    @Transactional
+    @Modifying
+    @Query("UPDATE TwosomeMenu m SET m.optionData = :optionData WHERE m.id = :id")
+    int updateOptionData(Long id, String optionData);
 
     // 중분류명으로 조회
     List<TwosomeMenu> findByMidNmAndDelYnOrderBySortOrdAsc(String midNm, String delYn);

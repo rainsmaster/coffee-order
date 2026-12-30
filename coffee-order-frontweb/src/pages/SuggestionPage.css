@@ -112,12 +112,6 @@
   color: #999;
 }
 
-.loading {
-  padding: 40px;
-  text-align: center;
-  color: #666;
-}
-
 /* 리스트 하단 */
 .list-footer {
   display: flex;
@@ -165,27 +159,27 @@
   cursor: not-allowed;
 }
 
-/* 글쓰기 폼 */
+/* 글쓰기 폼. 주문 화면도 .form-group 을 쓰고, 한 번 불러온 화면 CSS 는 다른 화면에도 걸리므로 이 폼 안으로 좁힌다 */
 .write-form {
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
-.form-group {
+.write-form .form-group {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.form-group label {
+.write-form .form-group label {
   font-size: 14px;
   font-weight: 500;
   color: #333;
 }
 
-.form-group input,
-.form-group textarea {
+.write-form .form-group input,
+.write-form .form-group textarea {
   padding: 10px 12px;
   border: 1px solid #ddd;
   border-radius: 6px;
@@ -193,13 +187,13 @@
   transition: border-color 0.2s;
 }
 
-.form-group input:focus,
-.form-group textarea:focus {
+.write-form .form-group input:focus,
+.write-form .form-group textarea:focus {
   outline: none;
   border-color: #007bff;
 }
 
-.form-group textarea {
+.write-form .form-group textarea {
   resize: vertical;
   min-height: 120px;
 }

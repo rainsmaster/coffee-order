@@ -16,6 +16,7 @@ jest.mock('../services/api', () => ({
   repAPI: {
     login: jest.fn(),
     me: jest.fn(),
+    twosomeSession: jest.fn(),
     twosomeCaptcha: jest.fn(),
     twosomeLogin: jest.fn(),
     twosomeLogout: jest.fn(),
@@ -133,6 +134,7 @@ test('대표 행에서 PIN과 캡차로 직접 로그인한다', async () => {
   departmentAPI.getAll.mockResolvedValue([]);
   teamAPI.getAll.mockResolvedValue([]);
   repAPI.login.mockResolvedValue({ token: 'rep-token' });
+  repAPI.twosomeSession.mockResolvedValue({ status: 'NONE' });
   repAPI.me.mockResolvedValue({ id: 2, name: '허규선', twosomeId: 'saved-id' });
   repAPI.twosomeCaptcha.mockResolvedValue({ contextId: 'captcha-context', imageBase64: 'data:image/png;base64,abc' });
   repAPI.twosomeLogin.mockResolvedValue({ status: 'SUCCESS' });
@@ -173,6 +175,7 @@ test('ACTIVE 대표는 로그아웃 버튼으로 표시되고 상태를 해제�
     .mockResolvedValueOnce([{ ...rep, twosomeStatus: 'NONE', twosomeSource: null }]);
   departmentAPI.getAll.mockResolvedValue([]);
   teamAPI.getAll.mockResolvedValue([]);
+  repAPI.me.mockResolvedValue({ id: 2 });
   repAPI.twosomeLogout.mockResolvedValue({ status: 'SUCCESS' });
   localStorage.setItem('repToken', 'rep-token');
 
@@ -185,4 +188,33 @@ test('ACTIVE 대표는 로그아웃 버튼으로 표시되고 상태를 해제�
   expect(screen.getByRole('button', { name: '로그인' })).toBeInTheDocument();
   expect(repAPI.twosomeLogout).toHaveBeenCalled();
   expect(localStorage.getItem('repToken')).toBe('rep-token');
+});
+
+test('다른 대표를 로그아웃할 때는 그 대표의 PIN 부터 확인한다', async () => {
+  // 서버와 같은 규칙: 로그아웃 대상은 토큰의 주인
+  const status = { 1: 'ACTIVE', 2: 'ACTIVE' };
+  const tokenOwner = () => Number(localStorage.getItem('repToken').replace('token-of-', ''));
+  localStorage.setItem('repToken', 'token-of-1');
+  adminAPI.getReps.mockImplementation(async () => [1, 2].map((id) => ({
+    id, name: `대표${id}`, departmentName: '부서', teamId: id, pinSet: true, twosomeStatus: status[id],
+  })));
+  departmentAPI.getAll.mockResolvedValue([]);
+  teamAPI.getAll.mockResolvedValue([]);
+  repAPI.me.mockImplementation(async () => ({ id: tokenOwner() }));
+  repAPI.login.mockImplementation(async (id) => ({ token: `token-of-${id}` }));
+  repAPI.twosomeSession.mockResolvedValue({ status: 'ACTIVE' });
+  repAPI.twosomeLogout.mockImplementation(async () => { status[tokenOwner()] = 'NONE'; return { status: 'SUCCESS' }; });
+
+  render(<AdminPage embedded />);
+  const rowOf = (name) => within(screen.getByText(name).closest('tr'));
+  await screen.findByText('대표2');
+  fireEvent.click(rowOf('대표2').getByRole('button', { name: '로그아웃' }));
+
+  fireEvent.change(await screen.findByLabelText('PIN (숫자 6자리)'), { target: { value: '123456' } });
+  expect(status).toEqual({ 1: 'ACTIVE', 2: 'ACTIVE' });
+  fireEvent.click(screen.getByRole('button', { name: '다음' }));
+
+  expect(await screen.findByText('투썸 로그아웃했습니다.')).toBeInTheDocument();
+  expect(status).toEqual({ 1: 'ACTIVE', 2: 'NONE' });
+  expect(repAPI.login).toHaveBeenCalledWith(2, '123456');
 });

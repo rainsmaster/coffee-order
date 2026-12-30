@@ -1,37 +1,42 @@
+/* Astryx 입력칸은 바깥 상자가 눌리는 칸이라 안쪽 요소는 빼고 상자 높이를 맞춘다 */
 @media (pointer: coarse) {
-  .App button,
-  .App [role='button'],
-  .App select,
-  .App .astryx-text-input,
-  .App input:not([type='checkbox']):not([type='radio']) {
+  button:not(.astryx-field *),
+  [role='button'],
+  select,
+  input:not([type='checkbox']):not([type='radio']):not(.astryx-field *),
+  .astryx-text-input,
+  .astryx-date-input,
+  .astryx-selector {
     min-height: 44px !important;
   }
 
-  .App .history-page .today-button,
-  .App .history-page .btn-bulk-add,
-  .App .manage-page .admin-btn {
-    min-height: 44px;
+  /* 원래 더 높은 단추는 그대로 둔다 */
+  button.order-button,
+  button.custom-category-header {
+    min-height: 48px !important;
   }
 
-  .App .admin-btn.small,
-  .App .cart-qty-btn,
-  .App .custom-accordion-reset,
-  .App .custom-accordion-close,
-  .App .custom-choice-clear,
-  .App .cart-custom-toggle,
-  .App .comment-actions button {
-    min-height: 44px;
+  /* 날짜 칸은 안쪽 입력을 눌러야 달력이 열려, 입력이 상자(44px 에서 테두리 2px 를 뺀 42px)를 채우게 한다.
+     날짜 글자는 입력 위에 겹친 span 이 그려 줄 높이도 맞춘다 */
+  .astryx-date-input {
+    padding-block: 0;
   }
 
-  .App .custom-choice-toggle,
-  .App .custom-choice-option {
-    min-height: 44px;
+  .astryx-date-input input {
+    min-height: 42px;
   }
 
-  .App input[type='checkbox'],
-  .App input[type='radio'] {
-    width: 20px;
-    height: 20px;
-    min-height: 20px;
+  .astryx-date-input input + span {
+    line-height: 42px;
+  }
+
+  .cart-qty-btn {
+    min-width: 44px;
+  }
+
+  /* 창의 닫기 단추(44px)를 제목 첫 줄(32px)의 가운데에 맞춘다 */
+  .astryx-dialog-header-end-content {
+    position: relative;
+    top: -6px;
   }
 }

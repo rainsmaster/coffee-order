@@ -47,7 +47,7 @@ const ReleaseNoteEditorModal = ({ isOpen, note, onClose, onSaved, onAdminToken }
       onAdminToken(result.token);
       setPassword('');
     } catch (err) {
-      setError(err.message || '관리자 로그인에 실패했습니다.');
+      setError(err.detail || err.message || '관리자 로그인에 실패했습니다.');
     } finally {
       setLoginLoading(false);
     }
@@ -71,7 +71,7 @@ const ReleaseNoteEditorModal = ({ isOpen, note, onClose, onSaved, onAdminToken }
         setAdminToken(null);
         onAdminToken(null);
       }
-      setError(err.message || '업데이트 저장에 실패했습니다.');
+      setError(err.detail || err.message || '업데이트 저장에 실패했습니다.');
     } finally {
       setSaving(false);
     }

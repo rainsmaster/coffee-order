@@ -3,8 +3,9 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import OrderPage from './OrderPage';
 import { orderAPI, repAPI, teamAPI, twosomeMenuAPI, twosomeStoreAPI } from '../services/api';
 
+let mockDepartmentId = 1;
 jest.mock('../context/DepartmentContext', () => ({
-  useDepartment: () => ({ selectedDepartmentId: 1 }),
+  useDepartment: () => ({ selectedDepartmentId: mockDepartmentId }),
 }));
 
 jest.mock('../services/api', () => ({
@@ -14,7 +15,6 @@ jest.mock('../services/api', () => ({
     getLatestByTeam: jest.fn(),
     create: jest.fn(),
     update: jest.fn(),
-    markCartReflected: jest.fn(),
   },
   twosomeMenuAPI: { getAll: jest.fn() },
   twosomeStoreAPI: {
@@ -29,6 +29,9 @@ jest.mock('../services/api', () => ({
     me: jest.fn(),
     twosomeSession: jest.fn(),
     repAddToCart: jest.fn(),
+    login: jest.fn(),
+    twosomeCaptcha: jest.fn(),
+    twosomeLogin: jest.fn(),
   },
 }));
 
@@ -72,7 +75,7 @@ const options = {
 const legacyOrder = {
   id: 1100,
   teamId: 128,
-  teamName: '박성훈',
+  teamName: '박대표',
   menuName: '디카페인 콜드브루',
   twosomeMenuId: 11,
   twosomeMenuCode: '10191489',
@@ -96,14 +99,15 @@ const noOptionOrder = {
 const openNoOptionReorder = async (menuItem = noOptionMenu) => {
   twosomeMenuAPI.getAll.mockResolvedValue({ '샐러드/기타': [menuItem] });
   orderAPI.getLatestByTeam.mockResolvedValue(noOptionOrder);
-  render(<OrderPage />);
+  const view = render(<OrderPage />);
   await selectMember();
   fireEvent.click(await screen.findByRole('button', { name: '다시 주문' }));
   expect(screen.getByText('아래 내용으로 주문하시겠습니까?')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '주문하기' }));
+  return view;
 };
 
-const selectMember = async (name = '박성훈') => {
+const selectMember = async (name = '박대표') => {
   fireEvent.click(await screen.findByRole('combobox', { name: '주문자 이름 선택' }));
   fireEvent.click(await screen.findByRole('option', { name }));
 };
@@ -119,7 +123,8 @@ const openLegacyReorder = async () => {
 beforeEach(() => {
   jest.clearAllMocks();
   localStorage.clear();
-  teamAPI.getAll.mockResolvedValue([{ id: 128, name: '박성훈' }]);
+  mockDepartmentId = 1;
+  teamAPI.getAll.mockResolvedValue([{ id: 128, name: '박대표' }]);
   twosomeMenuAPI.getAll.mockResolvedValue({ 커피: [menu] });
   orderAPI.getToday.mockResolvedValue([]);
   orderAPI.getLatestByTeam.mockResolvedValue(legacyOrder);
@@ -129,7 +134,6 @@ beforeEach(() => {
     menuType: 'TWOSOME',
     twosomeMenuCode: '10191489',
   }));
-  orderAPI.markCartReflected.mockResolvedValue(null);
   twosomeStoreAPI.getStoreInfo.mockResolvedValue({ ordTime: '00:00 ~ 23:59' });
   twosomeStoreAPI.getMenuOptions.mockResolvedValue(options);
   twosomeStoreAPI.getAvailableOptions.mockResolvedValue([]);
@@ -137,11 +141,11 @@ beforeEach(() => {
     variantMenuCd: '10191496', variantMenuNm: '디카페인 콜드브루 라지', price: 5300,
   });
   twosomeStoreAPI.getMenuCustomOptions.mockResolvedValue({ hasCustom: false, qtyItems: [], choiceGroups: [] });
-  repAPI.list.mockResolvedValue([{ id: 3, name: '박성훈', twosomeStatus: 'ACTIVE' }]);
+  repAPI.list.mockResolvedValue([{ id: 3, name: '박대표', twosomeStatus: 'ACTIVE' }]);
   repAPI.repAddToCart.mockResolvedValue({
     success: 1,
     failed: 0,
-    results: [{ menuCd: '10191489', menuNm: '디카페인 콜드브루', success: true, message: '담기 완료' }],
+    results: [{ menuCd: '10191489', menuNm: '디카페인 콜드브루', success: true, message: null }],
   });
 });
 
@@ -162,7 +166,7 @@ test('옵션 코드가 없는 과거 주문은 바로 저장하지 않고 복원
   await waitFor(() => expect(twosomeStoreAPI.resolveVariant).toHaveBeenCalledWith(
     '10191489', ['011I', '020L', '042D', '051T']));
 
-  fireEvent.click(await screen.findByRole('button', { name: '투썸 장바구니 담기 (박성훈 계정)' }));
+  fireEvent.click(await screen.findByRole('button', { name: '투썸 장바구니 담기 (박대표 계정)' }));
 
   expect(await screen.findByText(/실제 투썸 장바구니 반영: 성공 1건/)).toBeInTheDocument();
   expect(orderAPI.create).toHaveBeenCalledWith(expect.objectContaining({
@@ -172,12 +176,12 @@ test('옵션 코드가 없는 과거 주문은 바로 저장하지 않고 복원
     personalOption: '아이스 | 라지 | 디카페인 | 일회용컵',
   }));
   expect(repAPI.repAddToCart).toHaveBeenCalledWith(3, [expect.objectContaining({
+    orderId: 999,
     menuCd: '10191489',
     midCd: '10',
     variantMenuCd: '10191496',
     opts: ['011I', '020L', '042D', '051T'],
   })]);
-  expect(orderAPI.markCartReflected).toHaveBeenCalledWith([999], 3);
 });
 
 test('과거 주문의 옵션 조회에 실패하면 주문서나 장바구니에 저장하지 않는다', async () => {
@@ -214,14 +218,227 @@ test('품절된 메뉴는 다시 주문하지 않는다', async () => {
   expect(orderAPI.create).not.toHaveBeenCalled();
 });
 
+test('판매 목록에서 빠진 메뉴는 다시 주문하지 않는다', async () => {
+  orderAPI.getLatestByTeam.mockResolvedValue({ ...legacyOrder, twosomeMenuId: 99, variantMenuCd: 'SEASON-H', variantOpts: '010H,020R' });
+  render(<OrderPage />);
+  await selectMember();
+  fireEvent.click(await screen.findByRole('button', { name: '다시 주문' }));
+  fireEvent.click(screen.getByRole('button', { name: '주문하기' }));
+
+  expect(await screen.findByText('현재 판매 메뉴에서 이전 메뉴를 찾을 수 없습니다. 메뉴를 직접 선택해주세요.')).toBeInTheDocument();
+  expect(orderAPI.create).not.toHaveBeenCalled();
+});
+
+test('화면을 연 뒤 다른 기기에서 주문했으면 바꿀지 추가할지 먼저 묻는다', async () => {
+  twosomeMenuAPI.getAll.mockResolvedValue({ '샐러드/기타': [noOptionMenu] });
+  orderAPI.getLatestByTeam.mockResolvedValue(noOptionOrder);
+  render(<OrderPage />);
+  await selectMember();
+  fireEvent.click(await screen.findByRole('button', { name: '다시 주문' }));
+  orderAPI.getToday.mockResolvedValue([{ ...legacyOrder, id: 1200 }]);
+  fireEvent.click(screen.getByRole('button', { name: '주문하기' }));
+
+  expect(await screen.findByRole('button', { name: '메뉴 변경' })).toBeInTheDocument();
+  expect(orderAPI.create).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['응답이 없으면', new TypeError('Failed to fetch')],
+  ['서버 오류면', Object.assign(new Error('HTTP error! status: 502'), { status: 502 })],
+])('저장 %s 오늘 주문을 다시 읽고 내역 확인을 안내한다', async (name, failure) => {
+  orderAPI.create.mockImplementation(async () => {
+    orderAPI.getToday.mockResolvedValue([{ ...noOptionOrder, id: 1300 }]); // 서버에는 저장된 상태
+    throw failure;
+  });
+  await openNoOptionReorder();
+
+  expect(await screen.findByText('주문이 저장됐는지 확인하지 못했습니다. 내역을 확인하고, 주문이 없을 때만 다시 주문해주세요.')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '확인' }));
+  fireEvent.click(screen.getByRole('button', { name: '다시 주문' }));
+  fireEvent.click(screen.getByRole('button', { name: '주문하기' }));
+  expect(await screen.findByRole('button', { name: '메뉴 변경' })).toBeInTheDocument();
+  expect(orderAPI.create).toHaveBeenCalledTimes(1);
+});
+
+test('주문은 저장됐는데 대표 목록을 확인하지 못하면 등록 창 대신 결과를 안내한다', async () => {
+  repAPI.list.mockResolvedValueOnce([{ id: 3, name: '박대표', twosomeStatus: 'ACTIVE' }]).mockRejectedValue(new Error('조회 실패'));
+  await openNoOptionReorder();
+
+  expect(await screen.findByText(/대표 목록을 확인하지 못해 실제 투썸 장바구니에는 담지 않았습니다/)).toBeInTheDocument();
+  expect(orderAPI.create).toHaveBeenCalledTimes(1);
+  expect(repAPI.repAddToCart).not.toHaveBeenCalled();
+});
+
+test('화면에 보인 대표와 다른 대표만 남았으면 바로 담지 않고 대표를 확인받는다', async () => {
+  repAPI.list
+    .mockResolvedValueOnce([{ id: 3, name: '박대표', twosomeStatus: 'ACTIVE' }])
+    .mockResolvedValue([{ id: 4, name: '김대리', twosomeStatus: 'ACTIVE' }]);
+  await openNoOptionReorder();
+
+  const confirm = await screen.findByRole('button', { name: '선택한 대표 장바구니에 담기' });
+  expect(repAPI.repAddToCart).not.toHaveBeenCalled();
+  fireEvent.click(confirm);
+  await waitFor(() => expect(repAPI.repAddToCart).toHaveBeenCalledWith(4, expect.any(Array)));
+});
+
+test.each([
+  ['대표가 한 명이면 버튼에 보인 대표에게 담는다', 1, /박대표의 실제 투썸 장바구니 반영: 성공 1건/],
+  ['대표를 골라야 하면 새 부서의 대표를 묻지 않는다', 2, /팀 주문서만 유지합니다/],
+])('저장하는 동안 부서를 바꿨을 때 %s', async (_, repCount, message) => {
+  repAPI.list.mockImplementation(async (departmentId) => (departmentId === 1
+    ? [{ id: 3, name: '박대표', twosomeStatus: 'ACTIVE' }, { id: 4, name: '김대리', twosomeStatus: 'ACTIVE' }].slice(0, repCount)
+    : [{ id: 5, name: '다른 부서 대표', twosomeStatus: 'ACTIVE' }]));
+  let finish;
+  orderAPI.create.mockImplementation((order) => new Promise((resolve) => {
+    finish = () => resolve({ ...order, id: 999, menuType: 'TWOSOME', twosomeMenuCode: '41391135' });
+  }));
+  const { rerender } = await openNoOptionReorder();
+  await waitFor(() => expect(orderAPI.create).toHaveBeenCalledTimes(1));
+  mockDepartmentId = 2;
+  rerender(<OrderPage />);
+  await waitFor(() => expect(repAPI.list).toHaveBeenLastCalledWith(2));
+  await act(async () => { finish(); });
+
+  expect(await screen.findByText(message)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '선택한 대표 장바구니에 담기' })).not.toBeInTheDocument();
+});
+
+test('저장하는 동안 고른 다음 사람은 지우지 않는다', async () => {
+  teamAPI.getAll.mockResolvedValue([{ id: 128, name: '박대표' }, { id: 129, name: '다음 사람' }]);
+  let finish;
+  orderAPI.create.mockImplementation((order) => new Promise((resolve) => { finish = () => resolve({ ...order, id: 999 }); }));
+  await openNoOptionReorder();
+  await waitFor(() => expect(orderAPI.create).toHaveBeenCalledTimes(1));
+  orderAPI.getLatestByTeam.mockResolvedValue(null);
+  await selectMember('다음 사람');
+  await act(async () => { finish(); });
+
+  await waitFor(() => expect(repAPI.list.mock.calls.length).toBeGreaterThan(1));
+  expect(screen.getByRole('combobox', { name: '주문자 이름 선택' })).toHaveTextContent('다음 사람');
+});
+
+test('투썸에 옵션 조합을 확인하지 못해도 고른 옵션 그대로 주문서에 저장한다', async () => {
+  twosomeStoreAPI.resolveVariant.mockRejectedValue(
+    Object.assign(new Error('TWOSOME_INTEGRATION_ERROR'), { detail: '투썸 서버 호출 중 네트워크 오류가 발생했습니다.', status: 400 }));
+  await openLegacyReorder();
+  fireEvent.click(await screen.findByRole('button', { name: '확인' }));
+  fireEvent.click(screen.getByRole('button', { name: '일회용컵' }));
+  await waitFor(() => expect(twosomeStoreAPI.resolveVariant).toHaveBeenCalled());
+  await act(async () => {});
+  fireEvent.click(await screen.findByRole('button', { name: '투썸 장바구니 담기 (박대표 계정)' }));
+
+  await waitFor(() => expect(orderAPI.create).toHaveBeenCalledWith(expect.objectContaining({
+    personalOption: '아이스 | 라지 | 디카페인 | 일회용컵', variantOpts: '011I,020L,042D,051T', variantMenuCd: null,
+  })));
+  // 비어 있는 변형 코드는 서버가 담을 때 옵션으로 확인한다
+  await waitFor(() => expect(repAPI.repAddToCart).toHaveBeenCalledWith(3, [
+    expect.objectContaining({ opts: ['011I', '020L', '042D', '051T'], variantMenuCd: null }),
+  ]));
+});
+
+test('먼저 누른 메뉴의 옵션이 늦게 와도 마지막에 고른 메뉴로 주문한다', async () => {
+  twosomeMenuAPI.getAll.mockResolvedValue({ 커피: [menu, noOptionMenu] });
+  let finishFirst;
+  twosomeStoreAPI.getMenuOptions.mockImplementation((menuCd) => (menuCd === menu.menuCd
+    ? new Promise((resolve) => { finishFirst = () => resolve(options); })
+    : Promise.resolve({ menuCd, parsed: true, groups: [] })));
+  orderAPI.getLatestByTeam.mockResolvedValue(null);
+  render(<OrderPage />);
+  await selectMember();
+  fireEvent.click(await screen.findByRole('button', { name: '커피 (2)' }));
+  fireEvent.click(await screen.findByRole('radio', { name: /디카페인 콜드브루/ }));
+  fireEvent.click(await screen.findByRole('radio', { name: /그릭요거트/ }));
+  await act(async () => { finishFirst(); });
+  fireEvent.click(await screen.findByRole('button', { name: '투썸 장바구니 담기 (박대표 계정)' }));
+
+  await waitFor(() => expect(orderAPI.create).toHaveBeenCalledWith(expect.objectContaining({
+    twosomeMenuId: 12, variantMenuCd: '41391135', personalOption: null,
+  })));
+});
+
+test.each([
+  ['연결 끊김', new TypeError('Failed to fetch'), 'rep-token'],
+  ['로그인 만료', new Error('AUTH_FAILED'), null],
+])('저장된 대표 로그인은 서버가 만료라고 답할 때만 지운다: %s', async (name, error, expected) => {
+  localStorage.setItem('repToken', 'rep-token');
+  repAPI.me.mockRejectedValue(error);
+  repAPI.twosomeSession.mockRejectedValue(error);
+  render(<OrderPage />);
+  await screen.findByRole('combobox', { name: '주문자 이름 선택' });
+  await act(async () => {});
+
+  expect(localStorage.getItem('repToken')).toBe(expected);
+});
+
+test('로그인한 대표는 PIN을 바꾸거나 이 기기에서 로그아웃할 수 있다', async () => {
+  localStorage.setItem('repToken', 'rep-token');
+  repAPI.me.mockResolvedValue({ id: 3, name: '박대표' });
+  repAPI.twosomeSession.mockResolvedValue({ status: 'ACTIVE' });
+  render(<OrderPage />);
+
+  fireEvent.click(await screen.findByText('대표·장바구니 정보 (1명)'));
+  expect(await screen.findByText('박대표 대표로 로그인됨')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'PIN 변경' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '대표 로그아웃' }));
+
+  expect(await screen.findByText('대표 로그아웃되었습니다. 투썸 연동은 유지됩니다.')).toBeInTheDocument();
+  expect(localStorage.getItem('repToken')).toBeNull();
+  expect(screen.queryByText('박대표 대표로 로그인됨')).not.toBeInTheDocument();
+});
+
+test('PIN 이 없는 대표가 로그인하면 안내를 대표 등록 창보다 앞에 띄운다', async () => {
+  repAPI.list.mockResolvedValue([{ id: 3, name: '박대표', twosomeStatus: 'NONE' }]);
+  repAPI.login.mockRejectedValue(new Error('PIN_NOT_SET'));
+  await openNoOptionReorder();
+  fireEvent.click(await screen.findByRole('button', { name: '로그인하기' }));
+  fireEvent.change(await screen.findByPlaceholderText('PIN 입력'), { target: { value: '123456' } });
+  fireEvent.click(await screen.findByRole('button', { name: '로그인' }));
+
+  const notice = await screen.findByText('대표 등록에서 본인 팀원을 선택하고 PIN을 생성해주세요.');
+  const setup = screen.getByRole('heading', { name: '대표 등록 및 PIN 생성' });
+  expect(repAPI.login).toHaveBeenCalledWith(3, '123456'); // 대표 목록이 늦게 와도 입력한 PIN 은 남는다
+  // 함께 열린 창은 문서에서 뒤에 있는 것이 위에 보인다
+  expect(setup.compareDocumentPosition(notice)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+});
+
+test('투썸 로그인에 실패하고 새 캡차도 받지 못하면 실패 사유를 알리고 이미 쓴 캡차를 남기지 않는다', async () => {
+  repAPI.list.mockResolvedValue([{ id: 3, name: '박대표', twosomeStatus: 'NONE' }]);
+  repAPI.login.mockResolvedValue({ token: 'rep-token' });
+  repAPI.me.mockResolvedValue({ id: 3, name: '박대표', twosomeId: 'saved' });
+  repAPI.twosomeSession.mockResolvedValue({ status: 'NONE' });
+  repAPI.twosomeCaptcha.mockResolvedValueOnce({ contextId: 'captcha', imageBase64: 'data:image/png;base64,abc' })
+    .mockRejectedValue(new Error('Failed to fetch'));
+  repAPI.twosomeLogin.mockResolvedValue({ status: 'FAILED', message: '캡차가 맞지 않습니다.' });
+  await openNoOptionReorder();
+  fireEvent.click(await screen.findByRole('button', { name: '로그인하기' }));
+  fireEvent.change(await screen.findByPlaceholderText('PIN 입력'), { target: { value: '123456' } });
+  fireEvent.click(await screen.findByRole('button', { name: '로그인' }));
+
+  await screen.findByAltText('캡차');
+  fireEvent.change(screen.getByPlaceholderText('패스워드'), { target: { value: 'secret' } });
+  const answer = screen.getByPlaceholderText('이미지의 숫자 6자리 입력');
+  fireEvent.change(answer, { target: { value: '111111' } });
+  fireEvent.click(screen.getByRole('button', { name: '로그인' }));
+
+  expect(await screen.findByText('캡차를 불러오지 못했습니다.')).toBeInTheDocument();
+  expect(screen.getByText('캡차가 맞지 않습니다.')).toBeInTheDocument();
+  expect(screen.queryByAltText('캡차')).not.toBeInTheDocument();
+  expect(answer).toHaveValue('');
+
+  fireEvent.click(screen.getByRole('button', { name: '확인' }));
+  repAPI.twosomeCaptcha.mockReturnValue(new Promise(() => {}));
+  fireEvent.click(screen.getByRole('button', { name: '캡차 새로고침' }));
+  expect(await screen.findByText('캡차 로딩 중...')).toBeInTheDocument();
+});
+
 test('메뉴를 변경하면 기존 음료를 장바구니에서 뺀 결과를 함께 보여준다', async () => {
   orderAPI.getToday.mockResolvedValue([{ ...legacyOrder, id: 1200 }]);
-  orderAPI.update.mockResolvedValue({ cartNotice: "박성훈 장바구니에서 '디카페인 콜드브루' 1개를 뺐습니다." });
+  orderAPI.update.mockResolvedValue({ cartNotice: "박대표 장바구니에서 '디카페인 콜드브루' 1개를 뺐습니다." });
   await openNoOptionReorder();
   fireEvent.click(await screen.findByRole('button', { name: '메뉴 변경' }));
 
-  expect(await screen.findByText("박성훈 장바구니에서 '디카페인 콜드브루' 1개를 뺐습니다.")).toBeInTheDocument();
-  expect(orderAPI.update).toHaveBeenCalledWith(1200, expect.objectContaining({ twosomeMenu: { id: 12 } }), 1);
+  expect(await screen.findByText("박대표 장바구니에서 '디카페인 콜드브루' 1개를 뺐습니다.")).toBeInTheDocument();
+  expect(orderAPI.update).toHaveBeenCalledWith(1200, expect.objectContaining({ twosomeMenu: { id: 12 } }));
   expect(orderAPI.create).not.toHaveBeenCalled();
 });
 
@@ -285,7 +502,7 @@ test('체크한 퍼스널 옵션의 기본값과 코드가 주문서와 장바�
   const summary = screen.getByLabelText('주문 요약');
   expect(summary).toHaveTextContent('디카페인 콜드브루');
   expect(summary).toHaveTextContent('6,100원');
-  expect(summary).toHaveTextContent('박성훈 대표의 투썸 장바구니');
+  expect(summary).toHaveTextContent('박대표 대표의 투썸 장바구니');
   fireEvent.click(screen.getByRole('button', { name: '초기화' }));
   expect(screen.queryByRole('radio', { name: '드리즐보통' })).not.toBeInTheDocument();
   expect(screen.getByRole('checkbox', { name: '카라멜드리즐' })).not.toBeChecked();
@@ -297,7 +514,7 @@ test('체크한 퍼스널 옵션의 기본값과 코드가 주문서와 장바�
   fireEvent.click(screen.getByRole('checkbox', { name: '카라멜드리즐' }));
   expect(screen.getByRole('radio', { name: '드리즐보통' })).toBeChecked();
   expect(screen.getByText(/예상 가격:/)).toHaveTextContent('예상 가격: 6,100원');
-  fireEvent.click(screen.getByRole('button', { name: '투썸 장바구니 담기 (박성훈 계정)' }));
+  fireEvent.click(screen.getByRole('button', { name: '투썸 장바구니 담기 (박대표 계정)' }));
 
   expect(await screen.findByText(/실제 투썸 장바구니 반영: 성공 1건/)).toBeInTheDocument();
   const createdOrder = orderAPI.create.mock.calls[0][0];
@@ -336,7 +553,7 @@ test('퍼스널 옵션 로딩과 빈 상태가 주문 버튼 앞의 같은 영�
 
   const loading = await screen.findByText('퍼스널 옵션을 불러오는 중…');
   const statusArea = loading.closest('.custom-accordion');
-  const orderButton = screen.getByRole('button', { name: '투썸 장바구니 담기 (박성훈 계정)' });
+  const orderButton = screen.getByRole('button', { name: '투썸 장바구니 담기 (박대표 계정)' });
   expect(orderButton.previousElementSibling).toBe(statusArea);
 
   resolveCustom({ menuCd: '10191496', hasCustom: false, qtyItems: [], choiceGroups: [], categories: [] });
@@ -411,6 +628,29 @@ test.each(['아메리칸노', '아메리칸호'])('공식 메뉴 이름과 다�
   expect(screen.getByRole('radio', { name: '디카페인 아메리칸노' })).toBeInTheDocument();
 });
 
+test.each([
+  ['카페라떼', ['카페 라떼', '디카페인 카페 라떼']],
+  ['카페 라테', ['카페 라떼', '디카페인 카페 라떼']],
+  ['디카페인 라떼', ['디카페인 카페 라떼']], // 이름 사이에 다른 낱말이 있어도
+  ['아이스 바닐라라떼', ['바닐라 라떼'], true], // 온도는 이름이 아니라 옵션이다
+  ['아이스박스', ['떠먹는 아이스박스']], // 이름에 있으면 온도로 보지 않는다
+  ['딸기 아이스크림', []], // 아이스크림은 온도가 아니다
+  ['핫', []], // 온도만 넣으면 전체 메뉴를 보여주지 않는다
+])('띄어쓰기와 표기가 다르거나 온도를 붙여도 맞는 메뉴만 찾는다: %s', async (query, expected, isTemperatureIgnored = false) => {
+  const named = (menuNm, index) => ({ id: 300 + index, menuCd: `S-${index}`, menuNm, midCd: '01', saleAmt: 5200, salesPsblQty: -1 });
+  twosomeMenuAPI.getAll.mockResolvedValue({
+    커피: ['카페 라떼', '바닐라 라떼', '디카페인 카페 라떼'].map(named),
+    디저트: ['떠먹는 아이스박스', '선물 박스', '딸기 생크림 케이크'].map((menuNm, index) => named(menuNm, 9 + index)),
+  });
+  render(<OrderPage />);
+
+  fireEvent.change(await screen.findByPlaceholderText(/메뉴 검색/), { target: { value: query } });
+
+  expect(await screen.findByText(`검색 결과 (${expected.length}건)`)).toBeInTheDocument();
+  expected.forEach((name) => expect(screen.getByRole('radio', { name })).toBeInTheDocument());
+  expect(screen.queryAllByText('음료 온도는 메뉴를 고른 뒤 옵션에서 선택해주세요.')).toHaveLength(isTemperatureIgnored ? 1 : 0);
+});
+
 test('카테고리 메뉴는 스크롤 감지 지점에 머물러도 다음 묶음을 계속 연다', async () => {
   const originalObserver = global.IntersectionObserver;
   const observers = [];
@@ -448,5 +688,75 @@ test('카테고리 메뉴는 스크롤 감지 지점에 머물러도 다음 묶�
     expect(screen.queryByTestId('menu-scroll-sentinel')).not.toBeInTheDocument();
   } finally {
     global.IntersectionObserver = originalObserver;
+  }
+});
+
+test('켜 둔 화면도 10분마다 메뉴를 다시 읽어 품절을 보여주고 펼쳐 둔 목록은 접지 않는다', async () => {
+  jest.useFakeTimers();
+  const originalObserver = global.IntersectionObserver;
+  let openNextBatch;
+  global.IntersectionObserver = jest.fn((callback) => {
+    openNextBatch = () => callback([{ isIntersecting: true }]);
+    return { observe: jest.fn(), disconnect: jest.fn() };
+  });
+
+  try {
+    const menus = Array.from({ length: 30 }, (_, index) => ({
+      ...menu, id: 200 + index, menuCd: `TEST-${index}`, menuNm: `테스트 메뉴 ${index + 1}`,
+    }));
+    twosomeMenuAPI.getAll.mockResolvedValueOnce({ 커피: menus })
+      .mockResolvedValue({ 커피: menus.map((item) => ({ ...item, salesPsblQty: 0 })) });
+    const { container } = render(<OrderPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '커피 (30)' }));
+    act(() => openNextBatch());
+    expect(container.querySelectorAll('.twosome-card')).toHaveLength(24);
+    expect(screen.queryByText('품절')).not.toBeInTheDocument();
+
+    await act(async () => { jest.advanceTimersByTime(10 * 60 * 1000); });
+
+    expect(screen.getAllByText('품절')).toHaveLength(24);
+  } finally {
+    global.IntersectionObserver = originalObserver;
+    jest.useRealTimers();
+  }
+});
+
+test.each([
+  ['품절되면', [{ ...menu, salesPsblQty: 0 }]],
+  ['목록에서 빠지면', []],
+])('고른 메뉴가 주문 전에 %s 주문하지 않고 알린다', async (_, latest) => {
+  jest.useFakeTimers();
+  try {
+    twosomeMenuAPI.getAll.mockResolvedValueOnce({ 커피: [menu] }).mockResolvedValue({ 커피: latest });
+    render(<OrderPage />);
+    await selectMember();
+    fireEvent.click(await screen.findByRole('button', { name: '커피 (1)' }));
+    fireEvent.click(await screen.findByRole('radio', { name: menu.menuNm }));
+    fireEvent.click(await screen.findByRole('button', { name: '머그컵' }));
+
+    await act(async () => { jest.advanceTimersByTime(10 * 60 * 1000); });
+    fireEvent.click(screen.getByRole('button', { name: '투썸 장바구니 담기 (박대표 계정)' }));
+
+    expect(await screen.findByText('고른 메뉴가 품절됐거나 판매가 끝났습니다. 다른 메뉴를 선택해주세요.')).toBeInTheDocument();
+    expect(orderAPI.create).not.toHaveBeenCalled();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test('팀원과 메뉴를 불러오지 못했다가 메뉴만 다시 읽으면 메뉴 오류 안내만 지운다', async () => {
+  jest.useFakeTimers();
+  try {
+    teamAPI.getAll.mockRejectedValue(new Error('조회 실패'));
+    twosomeMenuAPI.getAll.mockRejectedValueOnce(new Error('조회 실패')).mockResolvedValue({ 커피: [menu] });
+    render(<OrderPage />);
+    expect(await screen.findByText('팀원 정보를 불러오지 못했습니다. 메뉴 정보를 불러오지 못했습니다.')).toBeInTheDocument();
+
+    await act(async () => { jest.advanceTimersByTime(10 * 60 * 1000); });
+
+    expect(screen.getByRole('button', { name: '커피 (1)' })).toBeInTheDocument();
+    expect(screen.getByText('팀원 정보를 불러오지 못했습니다.')).toBeInTheDocument();
+  } finally {
+    jest.useRealTimers();
   }
 });

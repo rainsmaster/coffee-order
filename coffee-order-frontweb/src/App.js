@@ -12,12 +12,25 @@ import BottomSheet from './components/BottomSheet';
 import ReleaseNoteModal from './components/ReleaseNoteModal';
 import { releaseNoteAPI } from './services/api';
 import { dismissReleaseForToday, shouldShowRelease } from './utils/releaseNotice';
+import { koreaDateKey } from './utils/storeHours';
 import './App.css';
 
-const OrderPage = React.lazy(() => import('./pages/OrderPage'));
-const ManagePage = React.lazy(() => import('./pages/ManagePage'));
-const HistoryPage = React.lazy(() => import('./pages/HistoryPage'));
-const SuggestionPage = React.lazy(() => import('./pages/SuggestionPage'));
+// 화면 파일을 받지 못하면(새 배포로 옛 파일이 사라짐, 연결 끊김) 빈 화면 대신 새로고침을 안내한다
+const lazyPage = (load) => React.lazy(() => load().catch((error) => {
+  console.error('화면을 불러오지 못했습니다:', error);
+  return {
+    default: () => (
+      <VStack gap={2} padding={4} role="alert">
+        <Text>화면을 불러오지 못했습니다. 새 버전이 배포되었거나 연결이 끊겼을 수 있으니 새로고침해주세요.</Text>
+        <Button label="새로고침" variant="primary" onClick={() => window.location.reload()} />
+      </VStack>
+    ),
+  };
+}));
+const OrderPage = lazyPage(() => import('./pages/OrderPage'));
+const ManagePage = lazyPage(() => import('./pages/ManagePage'));
+const HistoryPage = lazyPage(() => import('./pages/HistoryPage'));
+const SuggestionPage = lazyPage(() => import('./pages/SuggestionPage'));
 
 const pages = [
   { id: 'order', label: '주문' },
@@ -82,8 +95,6 @@ function DepartmentList({ onSelect }) {
   );
 }
 
-const koreaDate = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' });
-
 function AppContent() {
   const initialParams = new URLSearchParams(window.location.search);
   const initialManageTab = initialParams.get('manageTab') || (window.location.pathname.startsWith('/admin') ? 'reps' : null);
@@ -98,7 +109,7 @@ function AppContent() {
     if (new URLSearchParams(window.location.search).get('releaseNoteId')) return;
     releaseNoteAPI.latest().then((note) => {
       if (!note) return;
-      if (shouldShowRelease(note, localStorage, koreaDate())) setReleaseNote(note);
+      if (shouldShowRelease(note, localStorage, koreaDateKey())) setReleaseNote(note);
     }).catch((err) => console.warn('릴리즈 노트를 불러오지 못했습니다.', err));
   }, []);
 
@@ -112,7 +123,7 @@ function AppContent() {
   };
 
   const dismissReleaseToday = () => {
-    dismissReleaseForToday(releaseNote, localStorage, koreaDate());
+    dismissReleaseForToday(releaseNote, localStorage, koreaDateKey());
     setReleaseNote(null);
   };
 

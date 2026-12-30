@@ -2,9 +2,13 @@ package com.example.coffeeorder.controller;
 
 import com.example.coffeeorder.dto.TwosomeCartAddRequest;
 import com.example.coffeeorder.dto.TwosomeCartAddResponse;
+import com.example.coffeeorder.dto.TwosomeCartItemRequest;
+import com.example.coffeeorder.dto.TwosomeCartItemResult;
+import com.example.coffeeorder.dto.TwosomeLoginRequest;
 import com.example.coffeeorder.dto.TwosomeSessionResponse;
 import com.example.coffeeorder.entity.Member;
 import com.example.coffeeorder.exception.AuthException;
+import com.example.coffeeorder.exception.TwosomeStoreException;
 import com.example.coffeeorder.repository.MemberRepository;
 import com.example.coffeeorder.service.RepAuthService;
 import com.example.coffeeorder.service.TwosomeStoreIntegrationService;
@@ -16,6 +20,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.List;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.never;
@@ -67,6 +72,58 @@ class RepControllerTest {
 
         verify(integrationService).addItemsToCart(sessionKey, request);
         verify(repAuthService, never()).resolveByToken(null);
+    }
+
+    @Test
+    void watchesPaymentOnlyForOrdersThatWereAdded() {
+        Member member = new Member();
+        member.setId(42L);
+        String sessionKey = TwosomeStoreIntegrationService.repSessionKey(42L);
+        when(repAuthService.requireActiveMember(42L)).thenReturn(member);
+        when(integrationService.getSessionStatus(sessionKey))
+                .thenReturn(new TwosomeSessionResponse("ACTIVE", "테스트점", null, 20L, null));
+        TwosomeCartAddRequest request = new TwosomeCartAddRequest(42L, List.of(
+                item(101L), item(102L), item(null)));
+        TwosomeCartAddResponse added = new TwosomeCartAddResponse(3, 2, 1, List.of(
+                new TwosomeCartItemResult("A", "1", true, null),
+                new TwosomeCartItemResult("B", "1", false, "실패"),
+                new TwosomeCartItemResult("C", "1", true, null)));
+        when(integrationService.addItemsToCart(sessionKey, request)).thenReturn(added);
+        when(paymentObservationService.startObservation(42L, List.of(101L)))
+                .thenThrow(new TwosomeStoreException("투썸 응답 없음"));
+
+        assertThat(controller.addToCart(null, request).getBody()).isSameAs(added);
+
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(paymentObservationService, integrationService);
+        order.verify(paymentObservationService).linkPaidOrderBeforeAdd(42L);
+        order.verify(integrationService).addItemsToCart(sessionKey, request);
+        order.verify(paymentObservationService).startObservation(42L, List.of(101L));
+    }
+
+    @Test
+    void twosomeLoginWaitsForTheCartLock() {
+        TwosomeLoginRequest savedAccount = new TwosomeLoginRequest("context", null, null, "123456");
+        TwosomeLoginRequest typedAccount = new TwosomeLoginRequest("context", "id", "pw", "123456");
+        Member member = new Member();
+        member.setId(42L);
+        when(repAuthService.resolveByToken("token")).thenReturn(member);
+        when(repAuthService.requireTwosomeCredentials("token"))
+                .thenReturn(new RepAuthService.TwosomeCredentials(42L, "id", "pw"));
+        when(lockService.tryWithLock(org.mockito.ArgumentMatchers.eq("twosome:payment-observer:lock:rep:42"),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any())).thenReturn(java.util.Optional.empty()); // 담는 중
+
+        for (TwosomeLoginRequest request : List.of(savedAccount, typedAccount)) {
+            assertThatThrownBy(() -> controller.loginTwosome("token", request)).isInstanceOf(TwosomeStoreException.class);
+        }
+
+        verify(integrationService, never()).loginForRep(anyLong(), org.mockito.ArgumentMatchers.any());
+    }
+
+    private static TwosomeCartItemRequest item(Long orderId) {
+        TwosomeCartItemRequest item = new TwosomeCartItemRequest();
+        item.setOrderId(orderId);
+        return item;
     }
 
     @Test

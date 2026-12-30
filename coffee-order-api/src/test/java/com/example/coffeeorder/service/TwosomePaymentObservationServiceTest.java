@@ -203,6 +203,43 @@ class TwosomePaymentObservationServiceTest {
     }
 
     @Test
+    void updatesPreviousOrderWhileWatchingTheNextPayment() {
+        activeAttempt = activeAttempt("[\"NEW\"]");
+        currentSnapshot = snapshot(1, "before-raw", "[]");
+        ExternalOrder previous = externalOrder("NEW", "30");
+        when(externalOrderRepository.findTop20ByRepMemberIdOrderByOrderedAtDesc(REP_ID)).thenReturn(List.of(previous));
+        when(integrationService.getCartItems(SESSION_KEY)).thenReturn(List.of());
+        when(integrationService.getOrderHistory(eq(SESSION_KEY), anyString(), anyString(), eq(1)))
+                .thenReturn(history(summary("NEW", "60", "수령완료")));
+        when(integrationService.getOrderDetailHtml(SESSION_KEY, "NEW")).thenReturn(detailHtml("NEW", "A", "60"));
+        when(integrationService.getOrderCustomList(SESSION_KEY, "NEW", "1")).thenReturn(emptyCustomOptions());
+        when(persistenceService.saveDetail(eq(REP_ID), any())).thenReturn(previous);
+
+        assertThat(service.refresh(REP_ID).status()).isEqualTo("WATCHING");
+        verify(persistenceService).saveDetail(eq(REP_ID), argThat(detail -> detail.summary().statusCode().equals("60")));
+
+        // 앞선 주문을 읽지 못해도 새 결제 관찰은 이어진다
+        when(integrationService.getOrderDetailHtml(SESSION_KEY, "NEW")).thenReturn("");
+        RepTwosomeOrderView result = service.refresh(REP_ID);
+        assertThat(result.status()).isEqualTo("WATCHING");
+        assertThat(result.message()).contains("앞서 결제한 주문은 다음 조회에서 다시 확인");
+    }
+
+    @Test
+    void stopsCheckingOrdersOlderThanTheHistoryPeriod() {
+        ExternalOrder old = externalOrder("OLD", "30");
+        old.setOrderedAt(LocalDateTime.now().minusDays(32));
+        when(externalOrderRepository.findTop20ByRepMemberIdOrderByOrderedAtDesc(REP_ID)).thenReturn(List.of(old));
+
+        RepTwosomeOrderView result = service.refresh(REP_ID);
+
+        assertThat(result.status()).isEqualTo("IDLE");
+        assertThat(result.orders()).singleElement()
+                .satisfies(order -> assertThat(order.displayStatus()).isEqualTo("확인 불가"));
+        verifyNoInteractions(integrationService);
+    }
+
+    @Test
     void linksAgainstEarlierSnapshotWhenOrderHistoryAppearsAfterCartChanges() throws Exception {
         activeAttempt = activeAttempt("[]");
         currentSnapshot = snapshot(1, "before-raw", objectMapper.writeValueAsString(List.of(snapshotEntry("A", 1))));
@@ -250,6 +287,20 @@ class TwosomePaymentObservationServiceTest {
         assertThat(result.status()).isEqualTo("EXPIRED");
         assertThat(activeAttempt.getActiveKey()).isNull();
         verify(persistenceService).expire(eq(activeAttempt), contains("30분"));
+        verify(integrationService, never()).getCartItems(anyString());
+    }
+
+    @Test
+    void ignoresAnAttemptWithoutBaselineOrPastTheTimeoutBeforeAdding() {
+        activeAttempt = activeAttempt("[]");
+        activeAttempt.setBaselineCaptured(false);
+        service.linkPaidOrderBeforeAdd(REP_ID);
+
+        activeAttempt.setBaselineCaptured(true);
+        activeAttempt.setCreatedAt(LocalDateTime.now().minusHours(25));
+        service.linkPaidOrderBeforeAdd(REP_ID);
+
+        verify(persistenceService).expire(eq(activeAttempt), contains("24시간"));
         verify(integrationService, never()).getCartItems(anyString());
     }
 

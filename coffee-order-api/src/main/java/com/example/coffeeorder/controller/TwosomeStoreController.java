@@ -2,10 +2,6 @@ package com.example.coffeeorder.controller;
 
 import com.example.coffeeorder.dto.TwosomeAutoReloginResult;
 import com.example.coffeeorder.dto.TwosomeCaptchaResponse;
-import com.example.coffeeorder.dto.TwosomeCartAddRequest;
-import com.example.coffeeorder.dto.TwosomeCartAddResponse;
-import com.example.coffeeorder.dto.TwosomeCartItemResponse;
-import com.example.coffeeorder.dto.TwosomeCartQtyAdjustRequest;
 import com.example.coffeeorder.dto.TwosomeHealthResponse;
 import com.example.coffeeorder.dto.TwosomeLoginRequest;
 import com.example.coffeeorder.dto.TwosomeLoginResponse;
@@ -15,8 +11,11 @@ import com.example.coffeeorder.dto.TwosomeSessionResponse;
 import com.example.coffeeorder.dto.TwosomeStoreInfoResponse;
 import com.example.coffeeorder.dto.TwosomeVariantResolveRequest;
 import com.example.coffeeorder.dto.TwosomeVariantResolveResponse;
+import com.example.coffeeorder.exception.AuthException;
 import com.example.coffeeorder.exception.TwosomeStoreException;
 import com.example.coffeeorder.exception.TwosomeStoreSessionExpiredException;
+import com.example.coffeeorder.service.AdminAuthService;
+import com.example.coffeeorder.service.DistributedLockService;
 import com.example.coffeeorder.service.RepAuthService;
 import com.example.coffeeorder.service.TwosomeAutoReloginService;
 import com.example.coffeeorder.service.TwosomeHealthService;
@@ -25,6 +24,7 @@ import com.example.coffeeorder.service.TwosomeStoreIntegrationService;
 import com.fasterxml.jackson.databind.JsonNode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -49,22 +49,31 @@ public class TwosomeStoreController {
     private final TwosomeHealthService twosomeHealthService;
     private final TwosomeMenuOptionService twosomeMenuOptionService;
     private final RepAuthService repAuthService;
+    private final AdminAuthService adminAuthService;
+    private final DistributedLockService lockService;
 
     // 캡차 발급 (pending 컨텍스트 생성)
     @PostMapping("/auth/captcha")
-    public ResponseEntity<TwosomeCaptchaResponse> issueCaptcha() {
+    public ResponseEntity<TwosomeCaptchaResponse> issueCaptcha(
+            @RequestHeader(value = "X-Admin-Token", required = false) String adminToken) {
+        adminAuthService.requireToken(adminToken);
         return ResponseEntity.ok(twosomeStoreIntegrationService.issueCaptcha());
     }
 
     // 로그인 (pending 컨텍스트를 ACTIVE 세션으로 승격)
     @PostMapping("/auth/login")
-    public ResponseEntity<TwosomeLoginResponse> login(@RequestBody TwosomeLoginRequest request) {
+    public ResponseEntity<TwosomeLoginResponse> login(
+            @RequestHeader(value = "X-Admin-Token", required = false) String adminToken,
+            @RequestBody TwosomeLoginRequest request) {
+        adminAuthService.requireToken(adminToken);
         return ResponseEntity.ok(twosomeStoreIntegrationService.login(request));
     }
 
     // 자동 재로그인 (캡차 OCR + 관리자 자격증명, 수동 트리거)
     @PostMapping("/auth/auto-login")
-    public ResponseEntity<TwosomeAutoReloginResult> autoLogin() {
+    public ResponseEntity<TwosomeAutoReloginResult> autoLogin(
+            @RequestHeader(value = "X-Admin-Token", required = false) String adminToken) {
+        adminAuthService.requireToken(adminToken);
         return ResponseEntity.ok(twosomeAutoReloginService.autoLogin());
     }
 
@@ -93,7 +102,9 @@ public class TwosomeStoreController {
 
     // 로그아웃 (선택)
     @PostMapping("/auth/logout")
-    public ResponseEntity<Map<String, Object>> logout() {
+    public ResponseEntity<Map<String, Object>> logout(
+            @RequestHeader(value = "X-Admin-Token", required = false) String adminToken) {
+        adminAuthService.requireToken(adminToken);
         twosomeStoreIntegrationService.logout();
         Map<String, Object> result = new HashMap<>();
         result.put("status", "SUCCESS");
@@ -103,8 +114,18 @@ public class TwosomeStoreController {
 
     // 매장 메뉴로 메뉴 DB 새로고침
     @PostMapping("/menu/refresh")
-    public ResponseEntity<Map<String, Object>> refreshMenus() {
-        int updatedCount = twosomeStoreIntegrationService.refreshStoreMenus();
+    public ResponseEntity<Map<String, Object>> refreshMenus(
+            @RequestHeader(value = "X-Admin-Token", required = false) String adminToken) {
+        adminAuthService.requireToken(adminToken);
+        if (!lockService.tryAcquireSyncLock()) {
+            throw new TwosomeStoreException("메뉴 갱신이 이미 진행 중입니다. 잠시 후 다시 확인해주세요.");
+        }
+        int updatedCount;
+        try {
+            updatedCount = twosomeStoreIntegrationService.refreshStoreMenus(true);
+        } finally {
+            lockService.releaseSyncLock();
+        }
         Map<String, Object> result = new HashMap<>();
         result.put("updatedCount", updatedCount);
         result.put("message", String.format("매장 메뉴 %d건으로 교체했습니다.", updatedCount));
@@ -119,12 +140,6 @@ public class TwosomeStoreController {
             return ResponseEntity.ok("{}");
         }
         return ResponseEntity.ok(diff);
-    }
-
-    // 팀 주문 항목을 투썸 장바구니에 일괄 담기
-    @PostMapping("/cart/add")
-    public ResponseEntity<TwosomeCartAddResponse> addToCart(@RequestBody TwosomeCartAddRequest request) {
-        return ResponseEntity.ok(twosomeStoreIntegrationService.addItemsToCart(request));
     }
 
     // ==================== 메뉴 옵션 (관리자/대표 공통) ====================
@@ -193,55 +208,21 @@ public class TwosomeStoreController {
         return ResponseEntity.ok(twosomeStoreIntegrationService.getStoreInfo());
     }
 
-    // 투썸 장바구니 목록 조회
-    @GetMapping("/cart")
-    public ResponseEntity<List<TwosomeCartItemResponse>> getCartItems() {
-        return ResponseEntity.ok(twosomeStoreIntegrationService.getCartItems());
+    // 관리자 토큰 없음, 만료 (401 + JSON)
+    @ExceptionHandler(AuthException.class)
+    public ResponseEntity<Map<String, Object>> handleAuth(AuthException e) {
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                .body(Map.of("status", "FAILED", "error", "ADMIN_AUTH_FAILED", "message", e.getMessage()));
     }
 
-    // 투썸 장바구니 항목 삭제
-    @DeleteMapping("/cart/items/{cartNo}")
-    public ResponseEntity<Map<String, Object>> removeCartItem(
-            @PathVariable String cartNo,
-            @RequestParam String cartDtlNo) {
-        twosomeStoreIntegrationService.removeCartItem(cartNo, cartDtlNo);
-        Map<String, Object> result = new HashMap<>();
-        result.put("status", "SUCCESS");
-        result.put("message", "장바구니 항목이 삭제되었습니다.");
-        return ResponseEntity.ok(result);
-    }
-
-    // 투썸 장바구니 항목 수량 조정 (삭제 + 재담기)
-    @PutMapping("/cart/items/{cartNo}/qty")
-    public ResponseEntity<Map<String, Object>> adjustCartItemQty(
-            @PathVariable String cartNo,
-            @RequestBody TwosomeCartQtyAdjustRequest request) {
-        twosomeStoreIntegrationService.adjustCartItemQty(cartNo, request);
-        Map<String, Object> result = new HashMap<>();
-        result.put("status", "SUCCESS");
-        result.put("message", "수량이 조정되었습니다.");
-        return ResponseEntity.ok(result);
-    }
-
-    // 투썸 장바구니 전체 비우기
-    @PostMapping("/cart/clear")
-    public ResponseEntity<Map<String, Object>> clearCart() {
-        int deletedCount = twosomeStoreIntegrationService.clearCart();
-        Map<String, Object> result = new HashMap<>();
-        result.put("status", "SUCCESS");
-        result.put("deletedCount", deletedCount);
-        result.put("message", String.format("장바구니 %d건이 삭제되었습니다.", deletedCount));
-        return ResponseEntity.ok(result);
-    }
-
-    // 세션 만료 공통 처리 (401 + JSON)
+    // 세션 만료 공통 처리 (401 + JSON). 본문을 쓰면 필터가 헤더를 바꿀 수 없어 저장 금지를 여기서 붙인다
     @ExceptionHandler(TwosomeStoreSessionExpiredException.class)
     public ResponseEntity<Map<String, Object>> handleSessionExpired(TwosomeStoreSessionExpiredException e) {
         Map<String, Object> body = new HashMap<>();
         body.put("status", "EXPIRED");
         body.put("error", "TWOSOME_SESSION_EXPIRED");
         body.put("message", e.getMessage());
-        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(body);
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).cacheControl(CacheControl.noStore()).body(body);
     }
 
     // 일반 연동 오류 (400 + JSON)
@@ -252,6 +233,6 @@ public class TwosomeStoreController {
         body.put("status", "FAILED");
         body.put("error", "TWOSOME_INTEGRATION_ERROR");
         body.put("message", e.getMessage());
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(body);
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).cacheControl(CacheControl.noStore()).body(body);
     }
 }

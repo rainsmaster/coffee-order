@@ -133,23 +133,6 @@
   font-size: 0.82rem;
 }
 
-.history-page .live-cart-toolbar select,
-.history-page .date-selector input[type="date"] {
-  min-height: 42px;
-  border: 1px solid var(--color-line);
-  border-radius: var(--radius-control);
-  background: var(--color-surface);
-  color: var(--color-ink);
-  box-shadow: none;
-}
-
-.history-page .live-cart-toolbar select:focus-visible,
-.history-page .date-selector input[type="date"]:focus-visible {
-  border-color: var(--color-brand);
-  outline: 3px solid var(--color-focus-ring);
-  outline-offset: 1px;
-}
-
 .history-page .today-button,
 .history-page .btn-bulk-add {
   min-height: 40px;
@@ -212,6 +195,10 @@
   border-radius: var(--radius-control);
   background: var(--color-canvas);
   color: var(--color-muted);
+}
+
+.history-page .local-cart-section button {
+  min-height: 40px;
 }
 
 .local-cart-section h3 {
@@ -523,11 +510,6 @@
   .history-page .date-selector {
     width: 100%;
   }
-
-  .history-page .date-selector input[type="date"] {
-    flex: 1;
-    min-width: 0;
-  }
 }
 
 @media (max-width: 600px) {
@@ -563,10 +545,6 @@
   .history-page .live-cart-toolbar {
     flex-direction: column;
     align-items: stretch;
-  }
-
-  .history-page .live-cart-toolbar button {
-    min-height: 44px;
   }
 
   .history-page .cart-item-main {

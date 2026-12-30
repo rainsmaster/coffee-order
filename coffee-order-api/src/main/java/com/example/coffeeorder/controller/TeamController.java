@@ -1,6 +1,7 @@
 package com.example.coffeeorder.controller;
 
 import com.example.coffeeorder.entity.Team;
+import com.example.coffeeorder.service.RepAuthService;
 import com.example.coffeeorder.service.TeamService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -17,6 +18,7 @@ import java.util.Map;
 public class TeamController {
 
     private final TeamService teamService;
+    private final RepAuthService repAuthService;
 
     // 팀원 조회 (부서별)
     @GetMapping
@@ -64,9 +66,12 @@ public class TeamController {
     // 팀원 수정
     @PutMapping("/{id}")
     public ResponseEntity<Team> updateTeam(@PathVariable Long id, @RequestBody Team team) {
+        if (team.getName() == null || team.getName().isBlank()) {
+            return ResponseEntity.badRequest().build();
+        }
         return teamService.findById(id)
                 .map(existingTeam -> {
-                    existingTeam.setName(team.getName());
+                    existingTeam.setName(team.getName().trim());
                     Team updatedTeam = teamService.save(existingTeam);
                     return ResponseEntity.ok(updatedTeam);
                 })
@@ -77,6 +82,7 @@ public class TeamController {
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> deleteTeam(@PathVariable Long id) {
         if (teamService.findById(id).isPresent()) {
+            repAuthService.releaseRepsOfTeam(id);
             teamService.softDelete(id);
             return ResponseEntity.noContent().build();
         }

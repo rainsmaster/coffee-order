@@ -45,7 +45,8 @@ class TwosomeOrderHistoryParserTest {
         assertThat(detail.totalOrderAmount()).isEqualTo(16400);
         assertThat(detail.discountAmount()).isEqualTo(500);
         assertThat(detail.finalPaymentAmount()).isEqualTo(15900);
-        assertThat(detail.paymentAmounts()).containsEntry("신용/체크카드", 15900);
+        assertThat(detail.paymentAmounts()).containsEntry("신용/체크카드", 15900)
+                .containsOnlyKeys("총 주문금액", "할인", "신용/체크카드", "최종 결제금액"); // 주문일시와 픽업매장 제외
         assertThat(detail.posSaleNo()).isEqualTo("2026110611021150100038");
         assertThat(detail.receiptNo()).isEqualTo("2026110611021150100038");
         assertThat(detail.itemsComplete()).isTrue();

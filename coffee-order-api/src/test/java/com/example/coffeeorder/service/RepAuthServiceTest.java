@@ -38,13 +38,15 @@ class RepAuthServiceTest {
     private StringRedisTemplate redisTemplate;
     @Mock
     private ValueOperations<String, String> valueOperations;
+    @Mock
+    private TwosomeStoreIntegrationService integrationService;
 
     private RepAuthService repAuthService;
 
     @BeforeEach
     void setUp() {
         repAuthService = new RepAuthService(memberRepository, teamRepository, new PinCrypto(),
-                credentialCrypto, redisTemplate);
+                credentialCrypto, redisTemplate, integrationService);
     }
 
     @Test
@@ -72,7 +74,7 @@ class RepAuthServiceTest {
         assertThat(result.name()).isEqualTo("홍길동");
         assertThat(savedMember.get().isPinSet()).isTrue();
         assertThat(savedMember.get().getPinHash()).doesNotContain("123456");
-        verify(valueOperations).set(anyString(), eq("42"), any(Duration.class));
+        verify(valueOperations).set(anyString(), eq("42:" + savedMember.get().getPinSalt()), any(Duration.class));
     }
 
     @Test

@@ -1,6 +1,7 @@
 package com.example.coffeeorder;
 
 import com.example.coffeeorder.dto.TwosomeCartAddResponse;
+import com.example.coffeeorder.dto.TwosomeCartItemRequest;
 import com.example.coffeeorder.dto.TwosomeCartItemResponse;
 import com.example.coffeeorder.dto.TwosomeCartItemResult;
 import com.example.coffeeorder.dto.TwosomeSessionResponse;
@@ -9,6 +10,7 @@ import com.example.coffeeorder.entity.Team;
 import com.example.coffeeorder.entity.TwosomeMenu;
 import com.example.coffeeorder.repository.DepartmentRepository;
 import com.example.coffeeorder.repository.MemberRepository;
+import com.example.coffeeorder.repository.OrderRepository;
 import com.example.coffeeorder.repository.TeamRepository;
 import com.example.coffeeorder.repository.TwosomeMenuRepository;
 import com.example.coffeeorder.service.TwosomeStoreIntegrationService;
@@ -25,6 +27,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -71,6 +74,8 @@ class RenewalApiIntegrationTest {
     private TwosomeMenuRepository twosomeMenuRepository;
     @Autowired
     private MemberRepository memberRepository;
+    @Autowired
+    private OrderRepository orderRepository;
     @Autowired
     private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
@@ -223,6 +228,110 @@ class RenewalApiIntegrationTest {
     }
 
     @Test
+    void marksOnlyUnchangedOrdersAsAddedAndNeverRevivesCanceledOnes() throws Exception {
+        Fixture fixture = createFixture("담김주문자");
+        Long repId = registerRep(fixture.team());
+        Long menuId = fixture.menu().getId();
+        String custom = "[{\"CSTM_CD\":\"1001\",\"ORD_CNT\":2}]";
+        Long orderId = Long.valueOf(createOrder(fixture, LocalDate.now()));
+        jdbcTemplate.update("update orders set variant_menu_cd='V1', cstm_info=? where id=?", custom, orderId);
+        LocalDateTime now = LocalDateTime.now();
+
+        assertThat(orderRepository.findAddableCustom(orderId, menuId, "V1", "", null, repId)).contains(custom);
+        assertThat(orderRepository.findAddableCustom(orderId, menuId, null, "", null, repId)).isEmpty();
+        Long otherDepartmentRepId = registerRep(createFixture("다른부서대표").team());
+        assertThat(orderRepository.findAddableCustom(orderId, menuId, "V1", "", null, otherDepartmentRepId)).isEmpty();
+        assertThat(orderRepository.markReflected(orderId, menuId, "V1", "", "", null, "V1", repId, now)).isZero();
+        assertThat(orderRepository.markReflected(orderId, menuId, "V2", "", custom, null, "V2", repId, now)).isZero();
+        assertThat(orderRepository.markReflected(orderId, menuId, "V1", "", custom, null, "V1", repId, now)).isEqualTo(1);
+        assertThat(orderRepository.findAddableCustom(orderId, menuId, "V1", "", null, repId)).isEmpty();
+        // 두 대표가 동시에 담았으면 늦게 기록하는 쪽은 실패해 안내가 나간다
+        assertThat(orderRepository.markReflected(orderId, menuId, "V1", "", custom, null, "V1", repId, now)).isZero();
+
+        // 대표 연동이 없을 때 저장한 주문: 변형 코드가 없어 옵션으로 비교하고, 담으면서 확인한 코드를 채운다
+        Long unresolved = Long.valueOf(createOrder(fixture, LocalDate.now()));
+        jdbcTemplate.update("update orders set variant_menu_cd=null, variant_opts='010I,051T', cstm_info=null where id=?", unresolved);
+        assertThat(orderRepository.findAddableCustom(unresolved, menuId, null, "010H,051T", null, repId)).isEmpty();
+        assertThat(orderRepository.findAddableCustom(unresolved, menuId, null, "010I,051T", null, repId)).contains("");
+        assertThat(orderRepository.markReflected(unresolved, menuId, null, "010H,051T", "", null, "V9", repId, now)).isZero();
+        assertThat(orderRepository.markReflected(unresolved, menuId, null, "010I,051T", "", null, "V9", repId, now)).isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject("select variant_menu_cd from orders where id=?", String.class, unresolved))
+                .isEqualTo("V9");
+
+        String canceled = createOrder(fixture, LocalDate.now());
+        mockMvc.perform(delete("/api/orders/" + canceled)).andExpect(status().isOk());
+        markCartReflected(canceled, repId);
+        assertThat(jdbcTemplate.queryForMap(
+                "select del_yn, cart_reflected_by from orders where id=?", canceled))
+                .containsEntry("DEL_YN", "Y").containsEntry("CART_REFLECTED_BY", null);
+    }
+
+    @Test
+    void addsAnOrderAgainOnlyWhileItIsUnpaidAndUnchangedSinceTheScreenReadIt() throws Exception {
+        Fixture fixture = createFixture("다시담기주문자");
+        Long repId = registerRep(fixture.team());
+        Long menuId = fixture.menu().getId();
+        String order = createOrder(fixture, LocalDate.now());
+        Long orderId = Long.valueOf(order);
+        jdbcTemplate.update("update orders set variant_menu_cd='V1' where id=?", orderId);
+        markCartReflected(order, repId);
+        JsonNode shown = readJson(mockMvc.perform(get("/api/orders/today")
+                        .param("departmentId", fixture.department().getId().toString()))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).get(0);
+        LocalDateTime seen = objectMapper.readValue("{\"cartReflectedAt\":" + shown.get("cartReflectedAt") + "}",
+                TwosomeCartItemRequest.class).getCartReflectedAt();
+
+        assertThat(orderRepository.findAddableCustom(orderId, menuId, "V1", "", null, repId)).isEmpty();
+        assertThat(orderRepository.findAddableCustom(orderId, menuId, "V1", "", seen, repId)).isPresent();
+        // 화면을 읽은 뒤 결제한 주문은 다시 담지 않고, 그 결제가 취소되면 다시 담을 수 있다
+        jdbcTemplate.update("update orders set external_order_id=1, external_order_status='30' where id=?", orderId);
+        assertThat(orderRepository.findAddableCustom(orderId, menuId, "V1", "", seen, repId)).isEmpty();
+        jdbcTemplate.update("update orders set external_order_status='80' where id=?", orderId);
+        assertThat(orderRepository.findAddableCustom(orderId, menuId, "V1", "", seen, repId)).isPresent();
+
+        // 두 사람이 함께 누르거나 같은 화면에서 또 누르면 처음 한 번만 담긴다
+        assertThat(orderRepository.markReflected(orderId, menuId, "V1", "", "", seen, "V1", repId, seen.plusSeconds(1)))
+                .isEqualTo(1);
+        assertThat(orderRepository.findAddableCustom(orderId, menuId, "V1", "", seen, repId)).isEmpty();
+        assertThat(orderRepository.markReflected(orderId, menuId, "V1", "", "", seen, "V1", repId, seen.plusSeconds(2)))
+                .isZero();
+    }
+
+    @Test
+    void rejectsOrdersForDeletedMembersDepartmentsAndMenus() throws Exception {
+        Fixture noMember = createFixture("삭제팀원");
+        noMember.team().setDelYn("Y");
+        teamRepository.save(noMember.team());
+        Fixture noDepartment = createFixture("부서삭제팀원");
+        noDepartment.department().setDelYn("Y");
+        departmentRepository.save(noDepartment.department());
+        Fixture noMenu = createFixture("메뉴종료팀원");
+        noMenu.menu().setDelYn("Y");
+        twosomeMenuRepository.save(noMenu.menu());
+
+        for (Fixture fixture : List.of(noMember, noDepartment, noMenu)) {
+            mockMvc.perform(post("/api/orders")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of(
+                                    "departmentId", fixture.department().getId(), "teamId", fixture.team().getId(),
+                                    "twosomeMenuId", fixture.menu().getId()))))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error").isNotEmpty());
+        }
+    }
+
+    @Test
+    void listsMenusWithoutACategory() throws Exception {
+        TwosomeMenu menu = createFixture("분류없음").menu();
+        menu.setMidNm(null);
+        twosomeMenuRepository.save(menu);
+
+        mockMvc.perform(get("/api/twosome-menus"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$['기타'][*].menuCd", org.hamcrest.Matchers.hasItem(menu.getMenuCd())));
+    }
+
+    @Test
     void readsPersonalOptionCountsSentAsText() throws Exception {
         Fixture fixture = createFixture("옵션주문자");
         Long repId = registerRep(fixture.team());
@@ -311,6 +420,79 @@ class RenewalApiIntegrationTest {
     }
 
     @Test
+    void deletingMembersAlsoReleasesTheirRepresentatives() throws Exception {
+        Fixture first = createFixture("첫째");
+        Fixture second = createFixture(first.department(), "둘째", "RELEASE-MENU");
+        Long firstRep = registerRep(first.team());
+        Long secondRep = registerRep(second.team());
+        jdbcTemplate.update("update member set twosome_id = 'saved', twosome_pw = 'saved' where id in (?, ?)",
+                firstRep, secondRep);
+
+        mockMvc.perform(delete("/api/teams/" + first.team().getId())).andExpect(status().isNoContent());
+        mockMvc.perform(get("/api/reps").param("departmentId", first.department().getId().toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[*].id", org.hamcrest.Matchers.contains(secondRep.intValue())));
+        mockMvc.perform(delete("/api/departments/" + first.department().getId())).andExpect(status().isNoContent());
+
+        assertThat(jdbcTemplate.queryForObject("select count(*) from member where id in (?, ?)"
+                + " and del_yn = 'Y' and twosome_id is null and twosome_pw is null", Integer.class, firstRep, secondRep))
+                .isEqualTo(2);
+        verify(integrationService).logout("rep:" + firstRep);
+        verify(integrationService).logout("rep:" + secondRep);
+    }
+
+    @Test
+    void changingPinEndsOtherLogins() throws Exception {
+        Long repId = registerRep(createFixture("대표").team());
+        String thisDevice = loginRep(repId);
+        String otherDevice = loginRep(repId);
+
+        mockMvc.perform(post("/api/rep/pin/change").header("X-Rep-Token", thisDevice)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"currentPin\":\"123456\",\"newPin\":\"654321\"}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/rep/me").header("X-Rep-Token", thisDevice)).andExpect(status().isOk());
+        mockMvc.perform(get("/api/rep/me").header("X-Rep-Token", otherDevice))
+                .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.error").value("AUTH_FAILED"));
+    }
+
+    @Test
+    void rejectsInvalidValuesOnCreateAndUpdate() throws Exception {
+        Fixture fixture = createFixture("홍길동");
+        mockMvc.perform(put("/api/teams/" + fixture.team().getId())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"name\":\"  \"}"))
+                .andExpect(status().isBadRequest());
+        assertThat(teamRepository.findById(fixture.team().getId()).orElseThrow().getName()).isEqualTo("홍길동");
+
+        Map<String, String> suggestion = new HashMap<>(Map.of(
+                "title", "제목", "content", "내용", "author", "홍길동", "password", "1234"));
+        String suggestionPath = "/api/suggestions/" + readJson(mockMvc.perform(post("/api/suggestions")
+                        .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(suggestion)))
+                .andReturn().getResponse().getContentAsString()).get("id").asLong();
+        suggestion.put("title", " ");
+        mockMvc.perform(put(suggestionPath)
+                        .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(suggestion)))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("제목을 입력해주세요."));
+
+        String adminToken = readJson(mockMvc.perform(post("/api/admin/login")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"password\":\"test-admin-password\"}"))
+                .andReturn().getResponse().getContentAsString()).get("token").asText();
+        Map<String, Object> note = new HashMap<>(Map.of(
+                "version", "dup-" + UUID.randomUUID(), "title", "제목", "summary", "요약", "content", "내용"));
+        for (var expected : List.of(status().isCreated(), status().isBadRequest())) { // 같은 버전 두 번
+            mockMvc.perform(post("/api/admin/release-notes").header("X-Admin-Token", adminToken)
+                            .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(note)))
+                    .andExpect(expected);
+        }
+        note.remove("title");
+        mockMvc.perform(post("/api/admin/release-notes").header("X-Admin-Token", adminToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(note)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("버전, 제목, 요약, 내용을 모두 입력해주세요."));
+    }
+
+    @Test
     void missingImagesAreNotCached() throws Exception {
         mockMvc.perform(get("/images/twosome/missing-image.png.webp"))
                 .andExpect(status().isNotFound())
@@ -338,6 +520,13 @@ class RenewalApiIntegrationTest {
                         .content(objectMapper.writeValueAsString(Map.of(
                                 "orderIds", List.of(Long.valueOf(orderId)), "targetRepMemberId", repMemberId))))
                 .andExpect(status().isOk());
+    }
+
+    private String loginRep(Long repId) throws Exception {
+        return readJson(mockMvc.perform(post("/api/rep/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("memberId", repId, "pin", "123456"))))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString()).get("token").asText();
     }
 
     private Long registerRep(Team team) throws Exception {

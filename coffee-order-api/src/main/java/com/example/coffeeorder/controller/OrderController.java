@@ -7,9 +7,9 @@ import com.example.coffeeorder.entity.Order;
 import com.example.coffeeorder.service.OrderCartService;
 import com.example.coffeeorder.service.OrderService;
 import com.example.coffeeorder.service.RepAuthService;
-import com.example.coffeeorder.service.SettingsService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+@Slf4j
 @RestController
 @RequestMapping("/api/orders")
 @RequiredArgsConstructor
@@ -29,7 +30,6 @@ public class OrderController {
 
     private final OrderService orderService;
     private final OrderCartService orderCartService;
-    private final SettingsService settingsService;
     private final RepAuthService repAuthService;
     private final com.example.coffeeorder.service.TwosomePaymentObservationService paymentObservationService;
 
@@ -77,51 +77,37 @@ public class OrderController {
     // 주문 생성
     @PostMapping
     public ResponseEntity<Object> createOrder(@Valid @RequestBody OrderCreateDto orderDto) {
-        // 부서별 주문 가능 시간 체크
-        boolean isAvailable = settingsService.isOrderAvailable(orderDto.getDepartmentId());
-
-        if (!isAvailable) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                    .body(Map.of("error", "주문 마감 시간이 지났습니다."));
-        }
-
         try {
             Long orderId = orderService.createOrderFromDto(orderDto);
 
             OrderResponseDto response = orderService.getOrderResponseById(orderId);
 
             return ResponseEntity.status(HttpStatus.CREATED).body(response);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         } catch (Exception e) {
-            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                    .body(Map.of("error", e.getMessage()));
+            // 저장 오류 문구에는 SQL 이 섞일 수 있어 로그에만 남긴다
+            log.error("Failed to create order (teamId={}, twosomeMenuId={})",
+                    orderDto.getTeamId(), orderDto.getTwosomeMenuId(), e);
+            return ResponseEntity.internalServerError()
+                    .body(Map.of("error", "주문을 저장하지 못했습니다. 입력한 내용을 확인한 뒤 다시 시도해주세요."));
         }
     }
 
     // 주문 수정
     @PutMapping("/{id}")
-    public ResponseEntity<Object> updateOrder(
-            @PathVariable Long id,
-            @RequestParam(required = false) Long departmentId,
-            @RequestBody Order order) {
-        // 부서별 주문 가능 시간 체크
-        boolean isAvailable = settingsService.isOrderAvailable(departmentId);
-
-        if (!isAvailable) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                    .body(Map.of("error", "주문 마감 시간이 지났습니다."));
+    public ResponseEntity<Object> updateOrder(@PathVariable Long id, @RequestBody Order order) {
+        OrderResponseDto previous;
+        try {
+            previous = orderService.updateOrder(id, order);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        } catch (IllegalStateException e) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", e.getMessage()));
         }
-
-        Order existing = orderService.findById(id).orElse(null);
-        if (existing == null) {
+        if (previous == null) {
             return ResponseEntity.notFound().build();
         }
-        if (!"N".equals(existing.getDelYn())) {
-            return ResponseEntity.status(HttpStatus.CONFLICT)
-                    .body(Map.of("error", "이미 취소된 주문입니다."));
-        }
-        // 저장하면 반영 기록이 지워지므로 장바구니에서 뺄 기존 주문을 먼저 옮겨 둔다
-        OrderResponseDto previous = OrderResponseDto.from(existing);
-        orderService.updateOrder(id, order);
         return ResponseEntity.ok(cartNotice(orderCartService.removeFromCart(previous)));
     }
 
@@ -130,22 +116,19 @@ public class OrderController {
     public ResponseEntity<Map<String, String>> deleteOrder(
             @PathVariable Long id,
             @RequestParam(defaultValue = "false") boolean removeFromCart) {
-        Order existing = orderService.findById(id).orElse(null);
-        if (existing == null) {
+        OrderResponseDto previous = orderService.softDelete(id);
+        if (previous == null && orderService.findById(id).isEmpty()) {
             return ResponseEntity.notFound().build();
         }
-        boolean canceled = !"N".equals(existing.getDelYn());
-        OrderResponseDto previous = OrderResponseDto.from(existing);
-        orderService.softDelete(id);
         return ResponseEntity.ok(cartNotice(
-                removeFromCart && !canceled ? orderCartService.removeFromCart(previous) : null));
+                removeFromCart && previous != null ? orderCartService.removeFromCart(previous) : null));
     }
 
     private static Map<String, String> cartNotice(String notice) {
         return Collections.singletonMap("cartNotice", notice);
     }
 
-    // 주문의 장바구니 반영 일시 일괄 갱신 (일괄 담기 성공 후 마킹용)
+    // 배포 전에 열어 둔 이전 화면의 장바구니 반영 기록 (지금 화면은 담기 API가 기록)
     @PostMapping("/cart-reflected")
     public ResponseEntity<Map<String, Object>> markCartReflected(
             @Valid @RequestBody CartReflectedRequest request) {
@@ -160,21 +143,12 @@ public class OrderController {
                         request.getTargetRepMemberId(), request.getOrderIds());
                 result.put("observationStatus", observation.status());
             } catch (RuntimeException e) {
-                org.slf4j.LoggerFactory.getLogger(OrderController.class).warn(
-                        "장바구니 반영은 저장했지만 결제 관찰을 시작하지 못했습니다. repMemberId={}: {}",
+                log.warn("장바구니 반영은 저장했지만 결제 관찰을 시작하지 못했습니다. repMemberId={}: {}",
                         request.getTargetRepMemberId(), e.getMessage());
                 result.put("observationStatus", "CHECK_UNAVAILABLE");
             }
         }
         return ResponseEntity.ok(result);
-    }
-
-    // 날짜별 메뉴 집계
-    @GetMapping("/summary")
-    public ResponseEntity<Map<String, Object>> getMenuSummary(
-            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
-        Map<String, Object> summary = orderService.getMenuSummaryByDate(date);
-        return ResponseEntity.ok(summary);
     }
 
     // 특정 팀원의 오늘 주문 조회

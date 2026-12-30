@@ -8,20 +8,20 @@ import ConfirmModal from '../components/ConfirmModal';
 import LiveCartPanel from '../components/LiveCartPanel';
 import PageHeader from '../components/PageHeader';
 import useModal from '../hooks/useModal';
+import { koreaDateKey as today } from '../utils/storeHours';
 import './HistoryPage.css';
 import './HistoryLayout.css';
 
-const today = () => new Date().toLocaleDateString('sv-SE');
-
 const HistoryPage = ({ onOrderClick }) => {
   const { selectedDepartmentId } = useDepartment();
-  const [selectedDate, setSelectedDate] = useState(today);
+  const [selectedDate, setSelectedDate] = useState(() => today());
   const [orders, setOrders] = useState([]);
   const [todayOrders, setTodayOrders] = useState([]);
   const [teams, setTeams] = useState([]);
-  const [reps, setReps] = useState([]);
+  const [reps, setReps] = useState(null); // null 은 아직 조회하지 못한 상태
   const [loading, setLoading] = useState(false);
-  const [cartSummary, setCartSummary] = useState({ itemCount: 0, totalPrice: 0 });
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [cartSummary, setCartSummary] = useState('확인 중');
   const isTodayRef = useRef(true);
   const {
     isAlertOpen, alertConfig, showAlert, closeAlert,
@@ -29,9 +29,12 @@ const HistoryPage = ({ onOrderClick }) => {
   } = useModal();
   const isToday = selectedDate === today();
   isTodayRef.current = isToday;
+  const viewRef = useRef('');
+  viewRef.current = `${selectedDate}/${selectedDepartmentId}`;
 
   const loadData = useCallback(async () => {
     if (!selectedDepartmentId) return;
+    const view = `${selectedDate}/${selectedDepartmentId}`; // 날짜나 부서를 바꾼 뒤 늦게 온 응답을 버리는 데 사용
     setLoading(true);
     try {
       const [ordersData, teamsData, repsData] = await Promise.all([
@@ -39,29 +42,44 @@ const HistoryPage = ({ onOrderClick }) => {
         teamAPI.getAll(selectedDepartmentId),
         repAPI.list(selectedDepartmentId),
       ]);
+      if (viewRef.current !== view) return;
       const nextOrders = ordersData || [];
       setOrders(nextOrders);
       if (isTodayRef.current) setTodayOrders(nextOrders);
       setTeams(teamsData || []);
       setReps(repsData || []);
+      setLoadFailed(false);
     } catch (err) {
+      if (viewRef.current !== view) return;
+      setLoadFailed(true);
       showAlert('주문 내역을 불러오지 못했습니다.');
     } finally {
-      setLoading(false);
+      if (viewRef.current === view) setLoading(false);
     }
   }, [selectedDate, selectedDepartmentId, showAlert]);
 
   useEffect(() => {
+    setTodayOrders([]);
+    setTeams([]);
+    setReps(null);
+  }, [selectedDepartmentId]);
+
+  useEffect(() => {
+    setOrders([]); // 조회에 실패해도 이전 날짜나 부서의 주문이 남지 않게 한다
     loadData();
   }, [loadData]);
 
-  useEffect(() => {
-    setCartSummary({ itemCount: 0, totalPrice: 0 });
-  }, [selectedDepartmentId]);
-
+  const lastTodayRef = useRef(today());
   const handleTodayOrdersChange = useCallback((nextOrders) => {
     setTodayOrders(nextOrders);
-    if (isTodayRef.current) setOrders(nextOrders);
+    if (isTodayRef.current) {
+      setOrders(nextOrders);
+      setLoadFailed(false);
+    }
+    // 자정이 지나면 오늘을 보던 화면만 새 날짜로 옮긴다
+    const before = lastTodayRef.current;
+    lastTodayRef.current = today();
+    setSelectedDate((date) => (date === before ? lastTodayRef.current : date));
   }, []);
 
   const handleCancelOrder = (order) => {
@@ -107,9 +125,11 @@ const HistoryPage = ({ onOrderClick }) => {
 
   const menuKindCount = useMemo(() => new Set(orders.map((order) => order.menuName).filter(Boolean)).size, [orders]);
   const pendingOrderCount = orders.filter((order) => order.twosomeMenuCode && !order.cartReflectedAt).length;
+  const ordersUnknown = loadFailed && orders.length === 0; // 읽지 못한 것을 0건으로 보이지 않는다
+  const orderCount = ordersUnknown ? '확인 못 함' : `${orders.length}건`;
   const orderedMemberIds = new Set(orders.map((order) => order.teamId));
   const unorderedMembers = teams.filter((team) => !orderedMemberIds.has(team.id));
-  const repName = (id) => reps.find((rep) => rep.id === id)?.name || `대표 ID ${id}`;
+  const repName = (id) => reps?.find((rep) => rep.id === id)?.name || `대표 ID ${id}`;
 
   return (
     <div className="history-page">
@@ -117,17 +137,17 @@ const HistoryPage = ({ onOrderClick }) => {
       <nav className="history-overview" aria-label="주문 현황 바로가기">
         <a href="#live-cart-section">
           <span>실제 장바구니</span>
-          <strong>{cartSummary.itemCount}건{cartSummary.totalPrice > 0 && ` · ${cartSummary.totalPrice.toLocaleString()}원`}</strong>
+          <strong>{cartSummary}</strong>
           <small>선택한 대표의 현재 장바구니</small>
         </a>
         <a href="#individual-orders-section">
           <span>개인별 주문</span>
-          <strong>{orders.length}건 · 미반영 {pendingOrderCount}건</strong>
+          <strong>{orderCount}{!ordersUnknown && ` · 미반영 ${pendingOrderCount}건`}</strong>
           <small>{selectedDate} 팀 주문서</small>
         </a>
         <a href="#menu-summary-section">
           <span>메뉴 집계</span>
-          <strong>{menuKindCount}종</strong>
+          <strong>{ordersUnknown ? orderCount : `${menuKindCount}종`}</strong>
           <small>선택 날짜의 메뉴·옵션</small>
         </a>
       </nav>
@@ -161,9 +181,9 @@ const HistoryPage = ({ onOrderClick }) => {
         </div>
         <div className="history-content">
           <section className="individual-section" id="individual-orders-section" aria-labelledby="individual-orders-title">
-            <h3 id="individual-orders-title">개인별 주문 내역 ({orders.length}건)</h3>
+            <h3 id="individual-orders-title">개인별 주문 내역 ({orderCount})</h3>
             {loading ? <div className="history-inline-empty">주문 기록을 불러오는 중...</div> : groupedOrders.length === 0 ? (
-              <div className="history-inline-empty">{selectedDate}의 주문 내역이 없습니다.</div>
+              <div className="history-inline-empty">{ordersUnknown ? '주문 내역을 불러오지 못했습니다. 화면을 새로고침해주세요.' : `${selectedDate}의 주문 내역이 없습니다.`}</div>
             ) : (
               <div className="orders-list">
                 {groupedOrders.map((group) => (
@@ -176,7 +196,7 @@ const HistoryPage = ({ onOrderClick }) => {
                           {order.personalOption && <span className="order-option">{order.personalOption}</span>}
                           {order.cartReflectedAt ? (
                             <span className="cart-reflect-badge reflected">{repName(order.cartReflectedBy)} 장바구니 반영 · {new Date(order.cartReflectedAt).toLocaleString('ko-KR')}</span>
-                          ) : <span className="cart-reflect-badge">투썸 장바구니 미반영</span>}
+                          ) : <span className="cart-reflect-badge">투썸 장바구니 미반영{isToday && order.twosomeMenuCode && !order.variantMenuCd && !order.variantOpts && ' · 옵션 정보가 없어 담기지 않을 수 있습니다. 주문 화면에서 메뉴를 다시 골라주세요'}</span>}
                         </div>
                         <Button
                           className="btn-cancel"
@@ -193,7 +213,7 @@ const HistoryPage = ({ onOrderClick }) => {
                 ))}
               </div>
             )}
-            {!loading && unorderedMembers.length > 0 && (
+            {!loading && !ordersUnknown && unorderedMembers.length > 0 && (
               <div className="unordered-section">
                 <h4>미주문 ({unorderedMembers.length}명)</h4>
                 <div className="unordered-list">{unorderedMembers.map((member) => <span key={member.id} className="unordered-member">{member.name}</span>)}</div>
@@ -202,9 +222,9 @@ const HistoryPage = ({ onOrderClick }) => {
           </section>
           <section className="summary-section" id="menu-summary-section" aria-labelledby="menu-summary-title">
             <h3 id="menu-summary-title">메뉴·옵션별 주문 집계</h3>
-            <div className="total-summary">총 <strong>{orders.length}</strong>건</div>
+            {!ordersUnknown && <div className="total-summary">총 <strong>{orders.length}</strong>건</div>}
             {loading ? <div className="history-inline-empty">주문 집계를 불러오는 중...</div> : orders.length === 0 ? (
-              <div className="history-inline-empty">선택한 날짜의 주문 집계가 없습니다.</div>
+              <div className="history-inline-empty">{ordersUnknown ? '주문 내역을 불러오지 못해 집계할 수 없습니다.' : '선택한 날짜의 주문 집계가 없습니다.'}</div>
             ) : Object.entries(groupedSummary).map(([category, menuItems]) => (
               <div key={category} className="category-group">
                 <div className="category-header">{category}</div>

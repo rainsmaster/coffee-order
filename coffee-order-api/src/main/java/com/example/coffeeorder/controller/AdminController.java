@@ -9,6 +9,7 @@ import com.example.coffeeorder.exception.AuthException;
 import com.example.coffeeorder.repository.MemberRepository;
 import com.example.coffeeorder.repository.TeamRepository;
 import com.example.coffeeorder.service.AdminAuthService;
+import com.example.coffeeorder.service.RepAuthService;
 import com.example.coffeeorder.service.TwosomeAutoReloginGuard;
 import com.example.coffeeorder.service.TwosomeAutoReloginService;
 import com.example.coffeeorder.service.TwosomeStoreIntegrationService;
@@ -46,6 +47,7 @@ public class AdminController {
     private final TwosomeStoreIntegrationService twosomeStoreIntegrationService;
     private final TwosomeAutoReloginService twosomeAutoReloginService;
     private final TwosomeAutoReloginGuard twosomeAutoReloginGuard;
+    private final RepAuthService repAuthService;
     private final StringRedisTemplate stringRedisTemplate;
 
     // 관리자 로그인 (토큰 불필요)
@@ -70,7 +72,7 @@ public class AdminController {
         return ResponseEntity.ok(reps);
     }
 
-    // 팀 대표 등록 (1팀 N대표 허용)
+    // 대표 등록 (한 부서에 여러 명 가능, 이미 대표인 팀원은 거절)
     @PostMapping("/reps")
     public ResponseEntity<RepAdminItem> createRep(
             @RequestHeader(value = "X-Admin-Token", required = false) String token,
@@ -78,7 +80,7 @@ public class AdminController {
         // 대표 관리는 로그인 없이 사용할 수 있는 공개 영역이다.
         Member member = new Member();
         member.setName(requireName(request.getName()));
-        member.setTeam(requireTeam(request.getTeamId()));
+        member.setTeam(requireTeamWithoutRep(request.getTeamId()));
         member.setRole("TEAM_REP");
         return ResponseEntity.status(HttpStatus.CREATED).body(toAdminItem(memberRepository.save(member)));
     }
@@ -92,21 +94,19 @@ public class AdminController {
         // 대표 관리는 로그인 없이 사용할 수 있는 공개 영역이다.
         Member member = requireMember(id);
         member.setName(requireName(request.getName()));
-        member.setTeam(requireTeam(request.getTeamId()));
+        if (!member.getTeam().getId().equals(request.getTeamId())) {
+            member.setTeam(requireTeamWithoutRep(request.getTeamId()));
+        }
         return ResponseEntity.ok(toAdminItem(memberRepository.save(member)));
     }
 
     // 팀 대표 삭제 (소프트 삭제)
     @DeleteMapping("/reps/{id}")
-    @Transactional
     public ResponseEntity<Map<String, Object>> deleteRep(
             @RequestHeader(value = "X-Admin-Token", required = false) String token,
             @PathVariable Long id) {
         // 대표 관리는 로그인 없이 사용할 수 있는 공개 영역이다.
-        Member member = requireMember(id);
-        member.setDelYn("Y");
-        memberRepository.save(member);
-        log.info("Deleted rep memberId={}", id);
+        repAuthService.releaseRep(requireMember(id));
 
         Map<String, Object> result = new HashMap<>();
         result.put("status", "SUCCESS");
@@ -203,13 +203,18 @@ public class AdminController {
                 .orElseThrow(() -> new IllegalArgumentException("팀 대표를 찾을 수 없습니다."));
     }
 
-    private Team requireTeam(Long teamId) {
+    /** 대표로 지정할 팀원. 한 팀원이 대표 두 명으로 등록되면 PIN 등록과 로그인이 막힌다. */
+    private Team requireTeamWithoutRep(Long teamId) {
         if (teamId == null) {
             throw new IllegalArgumentException("팀을 선택해주세요.");
         }
-        return teamRepository.findById(teamId)
-                .filter(team -> "N".equals(team.getDelYn()))
+        Team team = teamRepository.findById(teamId)
+                .filter(found -> "N".equals(found.getDelYn()))
                 .orElseThrow(() -> new IllegalArgumentException("팀을 찾을 수 없습니다."));
+        if (memberRepository.existsByTeam_IdAndDelYn(teamId, "N")) {
+            throw new IllegalArgumentException("이미 대표로 등록된 팀원입니다.");
+        }
+        return team;
     }
 
     private String requireName(String name) {

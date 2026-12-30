@@ -32,9 +32,10 @@ function createWorker() {
   return { context, listeners, cache };
 }
 
-function response() {
+function response(cacheControl = null) {
   return {
     ok: true,
+    headers: { get: () => cacheControl },
     bodyUsed: false,
     clone: jest.fn(function clone() {
       if (this.bodyUsed) {
@@ -46,63 +47,57 @@ function response() {
 }
 
 describe('service worker 캐시 갱신', () => {
-  test('HTML 캐시 저장이 네트워크 응답 반환을 막지 않는다', async () => {
-    const { context, cache } = createWorker();
+  test('화면은 항상 서버에서 받고 연결이 끊기면 오프라인 안내를 보여 준다', async () => {
+    const { context } = createWorker();
     const networkResponse = response();
-    let completeCacheWrite;
-    cache.put.mockReturnValue(new Promise((resolve) => { completeCacheWrite = resolve; }));
-    context.fetch.mockResolvedValue(networkResponse);
+    const offlinePage = { offline: true };
+    context.caches.match.mockImplementation(async (key) => (key === '/offline.html' ? offlinePage : undefined));
+    context.fetch.mockResolvedValueOnce(networkResponse).mockRejectedValueOnce(new TypeError('Failed to fetch'));
     const request = { url: 'https://heodabang.me/', method: 'GET' };
-    const event = { waitUntil: jest.fn() };
     const networkFirstDocument = vm.runInContext('networkFirstDocument', context);
 
-    const result = await networkFirstDocument(request, event);
-
+    await expect(networkFirstDocument(request)).resolves.toBe(networkResponse);
     expect(context.fetch).toHaveBeenCalledWith(request, { cache: 'no-store' });
-    expect(result).toBe(networkResponse);
-    expect(event.waitUntil).toHaveBeenCalledTimes(1);
-    expect(networkResponse.clone).toHaveBeenCalledTimes(1);
-
-    completeCacheWrite();
-    await event.waitUntil.mock.calls[0][0];
-    result.bodyUsed = true;
-    expect(cache.put).toHaveBeenCalledWith('/index.html', { cached: true });
+    await expect(networkFirstDocument(request)).resolves.toBe(offlinePage);
   });
 
-  test('공개 API는 캐시를 즉시 반환하고 백그라운드에서 갱신한다', async () => {
+  test('메뉴와 부서 목록은 서버 응답을 먼저 쓰고 연결이 끊겼을 때만 저장본을 쓴다', async () => {
     const { context, cache } = createWorker();
     const cachedResponse = { cached: true };
     const networkResponse = response();
-    let finishNetwork;
     context.caches.match.mockResolvedValue(cachedResponse);
-    context.fetch.mockReturnValue(new Promise((resolve) => { finishNetwork = resolve; }));
+    context.fetch.mockResolvedValueOnce(networkResponse).mockRejectedValueOnce(new TypeError('Failed to fetch'));
     const request = { url: 'https://heodabang.me/api/twosome-menus', method: 'GET' };
     const event = { waitUntil: jest.fn() };
-    const staleWhileRevalidateApi = vm.runInContext('staleWhileRevalidateApi', context);
+    const networkFirstApi = vm.runInContext('networkFirstApi', context);
 
-    const result = await staleWhileRevalidateApi(request, event);
-
-    expect(result).toBe(cachedResponse);
-    expect(context.fetch).toHaveBeenCalledTimes(1);
-    expect(event.waitUntil).toHaveBeenCalledTimes(1);
-    expect(cache.put).not.toHaveBeenCalled();
-
-    finishNetwork(networkResponse);
+    await expect(networkFirstApi(request, event)).resolves.toBe(networkResponse);
     await event.waitUntil.mock.calls[0][0];
+    expect(context.fetch).toHaveBeenCalledTimes(1);
     expect(cache.put).toHaveBeenCalledWith(request, { cached: true });
+
+    await expect(networkFirstApi(request, event)).resolves.toBe(cachedResponse);
   });
 
-  test('캐시가 없는 공개 API는 네트워크를 한 번만 호출한다', async () => {
-    const { context } = createWorker();
-    const networkResponse = response();
-    context.fetch.mockResolvedValue(networkResponse);
-    const request = { url: 'https://heodabang.me/api/departments', method: 'GET' };
-    const event = { waitUntil: jest.fn() };
-    const staleWhileRevalidateApi = vm.runInContext('staleWhileRevalidateApi', context);
+  test('서버가 저장하지 말라고 한 메뉴 사진은 저장하지 않는다', async () => {
+    const { context, listeners, cache } = createWorker();
+    context.fetch
+      .mockResolvedValueOnce(response('no-store'))
+      .mockResolvedValueOnce(response('max-age=31536000, public, immutable'));
+    const request = {
+      url: 'https://heodabang.me/images/twosome/1.jpg.webp?imageVersion=new.jpg', method: 'GET', destination: 'image'
+    };
+    const load = async () => {
+      const event = { request, respondWith: jest.fn(), waitUntil: jest.fn() };
+      listeners.fetch(event);
+      await event.respondWith.mock.calls[0][0];
+      await event.waitUntil.mock.calls[0][0];
+    };
 
-    await expect(staleWhileRevalidateApi(request, event)).resolves.toBe(networkResponse);
-    await event.waitUntil.mock.calls[0][0];
-    expect(context.fetch).toHaveBeenCalledTimes(1);
+    await load();
+    expect(cache.put).not.toHaveBeenCalled();
+    await load();
+    expect(cache.put).toHaveBeenCalledTimes(1);
   });
 
   test('해시가 포함된 정적 자산은 캐시를 사용하고 POST API는 가로채지 않는다', async () => {

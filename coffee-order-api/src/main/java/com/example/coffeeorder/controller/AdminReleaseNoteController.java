@@ -60,6 +60,12 @@ public class AdminReleaseNoteController {
         return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(body);
     }
 
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<Map<String, Object>> handleBadRequest(IllegalArgumentException e) {
+        return ResponseEntity.badRequest()
+                .body(Map.of("status", "FAILED", "error", "BAD_REQUEST", "message", e.getMessage()));
+    }
+
     private void apply(ReleaseNote note, ReleaseNoteRequest request) {
         if (request.getVersion() == null || request.getVersion().isBlank()
                 || request.getTitle() == null || request.getTitle().isBlank()
@@ -67,7 +73,11 @@ public class AdminReleaseNoteController {
                 || request.getContent() == null || request.getContent().isBlank()) {
             throw new IllegalArgumentException("버전, 제목, 요약, 내용을 모두 입력해주세요.");
         }
-        note.setVersion(request.getVersion().trim());
+        String version = request.getVersion().trim();
+        if (!version.equals(note.getVersion()) && releaseNoteRepository.existsByVersion(version)) {
+            throw new IllegalArgumentException("이미 등록된 버전입니다: " + version);
+        }
+        note.setVersion(version);
         note.setTitle(request.getTitle().trim());
         note.setSummary(request.getSummary().trim());
         note.setContent(request.getContent().trim());

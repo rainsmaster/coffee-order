@@ -225,6 +225,61 @@
 }
 
 /* 모달 폼 */
+.modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.modal-form label {
+  font-weight: 500;
+  color: #555;
+  margin-bottom: 0.5rem;
+  font-size: 0.95rem;
+}
+
+.modal-buttons {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.btn-primary,
+.btn-secondary {
+  flex: 1;
+  padding: 0.6rem;
+  border: none;
+  border-radius: 4px;
+  font-size: 0.95rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.btn-primary {
+  background-color: #666;
+  color: white;
+}
+
+.btn-primary:hover {
+  background-color: #555;
+}
+
+.btn-secondary {
+  background-color: #e8e8e8;
+  color: #555;
+}
+
+.btn-secondary:hover {
+  background-color: #ddd;
+}
+
+@media (max-width: 480px) {
+  .modal-buttons {
+    flex-direction: column;
+  }
+}
+
 .modal-form input,
 .modal-form select {
   width: 100%;
@@ -304,8 +359,8 @@
   }
 }
 
-/* 설정 폼 추가 스타일 */
-.form-label {
+/* 설정 폼 추가 스타일. 주문 화면도 .form-label 을 쓰므로 관리자 로그인 폼 안으로 좁힌다 */
+.twosome-login-form .form-label {
   display: block;
   margin-bottom: 0.5rem;
   font-weight: 600;
@@ -529,35 +584,6 @@
   border: 1px solid #ddd;
   border-radius: 6px;
   font-size: 0.95rem;
-}
-
-.twosome-captcha-row {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  margin-bottom: 0.5rem;
-  flex-wrap: wrap;
-}
-
-.twosome-captcha-img {
-  width: 160px;
-  height: auto;
-  border: 1px solid #ddd;
-  border-radius: 6px;
-  background-color: #fff;
-}
-
-.twosome-captcha-loading {
-  width: 160px;
-  height: 60px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #888;
-  font-size: 0.85rem;
-  border: 1px dashed #ccc;
-  border-radius: 6px;
-  background-color: #fff;
 }
 
 .twosome-login-buttons {

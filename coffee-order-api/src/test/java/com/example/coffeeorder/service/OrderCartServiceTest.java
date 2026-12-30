@@ -75,7 +75,7 @@ class OrderCartServiceTest {
 
         assertThat(service.removeFromCart(order(null))).contains("1개를 뺐습니다");
 
-        verify(cart).adjustCartItemQty("rep:1", "10", new TwosomeCartQtyAdjustRequest("1", 2, List.of()));
+        verify(cart).adjustCartItemQty("rep:1", "10", new TwosomeCartQtyAdjustRequest("1", 2, List.of(), 3));
         verify(cart, never()).removeCartItem(anyString(), anyString(), anyString());
     }
 

@@ -56,7 +56,7 @@ public class TwosomeCartOrderMatcher {
     public record MatchResult(boolean matched, String reason) {
     }
 
-    private record ItemKey(String menuCd, List<CustomKey> customOptions) {
+    record ItemKey(String menuCd, List<CustomKey> customOptions) {
         static ItemKey from(TwosomeOrderHistory.Item item) {
             if (item.menuCd() == null || item.menuCd().isBlank() || item.quantity() <= 0) {
                 throw new IllegalArgumentException("메뉴 코드 또는 수량을 해석하지 못했습니다.");

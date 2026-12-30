@@ -12,7 +12,6 @@
   --color-brand-soft: #e8efeb;
   --color-focus-ring: rgba(48, 76, 64, 0.28);
   --color-danger: #a43a3a;
-  --color-warning: #835c16;
   --radius-control: 7px;
   --radius-card: 11px;
   --shadow-overlay: 0 16px 48px rgba(25, 33, 29, 0.14);
@@ -70,4 +69,5 @@ h4 {
 .astryx-text-input input {
   height: 100%;
   border: 0;
+  outline: 0; /* 초점은 바깥 상자가 표시한다. 위의 공통 outline 이 안쪽 입력에 겹치지 않게 끈다 */
 }

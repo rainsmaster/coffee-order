@@ -3,7 +3,6 @@ package com.example.coffeeorder.config;
 import com.example.coffeeorder.entity.Department;
 import com.example.coffeeorder.repository.DepartmentRepository;
 import com.example.coffeeorder.repository.OrderRepository;
-import com.example.coffeeorder.repository.SettingsRepository;
 import com.example.coffeeorder.repository.TeamRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -22,7 +21,6 @@ public class DataInitializer implements CommandLineRunner {
     private final DepartmentRepository departmentRepository;
     private final TeamRepository teamRepository;
     private final OrderRepository orderRepository;
-    private final SettingsRepository settingsRepository;
 
     // 초기 부서 목록
     private static final List<String> INITIAL_DEPARTMENTS = Arrays.asList(
@@ -91,19 +89,6 @@ public class DataInitializer implements CommandLineRunner {
 
         if (migratedOrders > 0) {
             log.info("{}개의 주문이 '{}'에 연결되었습니다.", migratedOrders, defaultDepartment.getName());
-        }
-
-        // 부서가 할당되지 않은 설정 마이그레이션
-        long migratedSettings = settingsRepository.findAll().stream()
-                .filter(settings -> settings.getDepartment() == null)
-                .peek(settings -> {
-                    settings.setDepartment(defaultDepartment);
-                    settingsRepository.save(settings);
-                })
-                .count();
-
-        if (migratedSettings > 0) {
-            log.info("{}개의 설정이 '{}'에 연결되었습니다.", migratedSettings, defaultDepartment.getName());
         }
     }
 }

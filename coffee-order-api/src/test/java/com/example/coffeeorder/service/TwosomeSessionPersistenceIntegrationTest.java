@@ -109,10 +109,21 @@ class TwosomeSessionPersistenceIntegrationTest {
                 mock(ObjectProvider.class),
                 mock(TwosomeMenuImageService.class));
         secondService.restoreSessionFromRedis();
+        secondService.rebindRestoredSessions();
 
         assertThat(secondService.getSessionStatus(SESSION_KEY).getStatus()).isEqualTo("ACTIVE");
         assertThat(secondService.getSessionStatus(SESSION_KEY).getSource()).isEqualTo("RESTORED");
         assertThat(secondService.keepAliveRepSession(MEMBER_ID)).isTrue();
+
+        // 만료된 뒤 재시작해도 만료로 복구되어 자동 재로그인 대상으로 남는다
+        when(apiClient.setStoreInfo(any(), eq("1102115"), anyDouble(), anyDouble()))
+                .thenThrow(new com.example.coffeeorder.exception.TwosomeStoreSessionExpiredException("401"));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> secondService.keepAliveRepSession(MEMBER_ID))
+                .isInstanceOf(com.example.coffeeorder.exception.TwosomeStoreSessionExpiredException.class);
+        firstService.restoreSessionFromRedis();
+        firstService.rebindRestoredSessions();
+        assertThat(firstService.getSessionStatus(SESSION_KEY).getStatus()).isEqualTo("EXPIRED");
+        assertThat(firstService.getRepSessionMemberIds()).contains(MEMBER_ID);
 
         guard.block(SESSION_KEY, "비밀번호 변경 확인 필요");
         TwosomeAutoReloginGuard restartedGuard = new TwosomeAutoReloginGuard(redisTemplate);

@@ -1,7 +1,7 @@
 {
   "short_name": "커피주문",
   "name": "커피 주문 관리",
-  "description": "부서별 커피 주문과 마감 시간 관리를 위한 웹 애플리케이션",
+  "description": "팀별 커피 주문서와 대표별 투썸 장바구니를 한 곳에서 관리하는 웹 애플리케이션",
   "icons": [
     {
       "src": "favicon.ico",

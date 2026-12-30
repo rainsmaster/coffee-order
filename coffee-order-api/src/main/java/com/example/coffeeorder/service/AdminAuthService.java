@@ -16,7 +16,7 @@ import java.util.UUID;
  * 관리자 인증 (최소 장치).
  * - admin.password가 비어 있으면 로그인 불가
  * - 로그인 성공 시 랜덤 토큰(UUID)을 Redis에 12시간 TTL로 저장
- * - 이후 /api/admin/** 는 X-Admin-Token 헤더로 검증
+ * - 이후 릴리즈 노트 관리와 관리자 투썸 연동(로그인, 로그아웃, 메뉴 새로고침)은 X-Admin-Token 헤더로 검증 (대표 관리는 공개)
  */
 @Slf4j
 @Service

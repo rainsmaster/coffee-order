@@ -34,23 +34,6 @@
   font-size: 0.95rem;
 }
 
-.date-selector input[type="date"] {
-  padding: 0.6rem;
-  border: 1px solid #ccc;
-  border-radius: 4px;
-  font-size: 0.95rem;
-  cursor: pointer;
-  text-align: center;
-  -webkit-appearance: none;
-  appearance: none;
-  background-color: #f5f5f5;
-}
-
-.date-selector input[type="date"]:focus {
-  outline: none;
-  border-color: #666;
-}
-
 .today-button {
   padding: 0.6rem 1rem;
   background-color: #4a90a4;
@@ -71,26 +54,6 @@
   display: flex;
   flex-direction: column;
   gap: 1rem;
-}
-
-.loading {
-  text-align: center;
-  padding: 3rem;
-  color: #666;
-  font-size: 1rem;
-  background: white;
-  border-radius: 4px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
-}
-
-.no-data {
-  text-align: center;
-  padding: 3rem;
-  color: #999;
-  font-size: 0.95rem;
-  background: white;
-  border-radius: 4px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
 }
 
 /* 메뉴별 집계 섹션 */
@@ -289,11 +252,6 @@
     flex-wrap: wrap;
   }
 
-  .date-selector input[type="date"] {
-    flex: 1;
-    min-width: 0;
-  }
-
   .summary-section,
   .individual-section,
   .unordered-section {
@@ -333,11 +291,6 @@
 
   .date-selector label {
     text-align: left;
-  }
-
-  .date-selector input[type="date"] {
-    width: 100%;
-    box-sizing: border-box;
   }
 
   .today-button {
@@ -418,36 +371,6 @@
   color: #666;
   min-width: 5rem;
   text-align: right;
-}
-
-.cart-qty-controls {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-}
-
-.cart-qty-btn {
-  width: 1.6rem;
-  height: 1.6rem;
-  border: 1px solid #ccc;
-  border-radius: 4px;
-  background-color: #fff;
-  color: #333;
-  font-size: 0.95rem;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.cart-qty-btn:disabled {
-  color: #bbb;
-  border-color: #e0e0e0;
-  cursor: not-allowed;
-}
-
-.cart-qty {
-  min-width: 1.4rem;
-  text-align: center;
-  font-weight: 600;
 }
 
 .btn-remove-cart-item {
@@ -747,10 +670,5 @@
   .bulk-add-buttons {
     flex-direction: column;
     align-items: stretch;
-  }
-
-  .live-cart-toolbar button,
-  .bulk-add-btn {
-    min-height: 44px;
   }
 }

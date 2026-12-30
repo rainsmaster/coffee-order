@@ -33,6 +33,14 @@ public class ApiCacheControlFilter extends OncePerRequestFilter {
                 ? CacheControl.maxAge(Duration.ofSeconds(60)).cachePublic().staleWhileRevalidate(Duration.ofSeconds(30))
                 : CacheControl.noStore();
         response.setHeader(HttpHeaders.CACHE_CONTROL, cacheControl.getHeaderValue());
-        filterChain.doFilter(request, response);
+        boolean succeeded = false;
+        try {
+            filterChain.doFilter(request, response);
+            succeeded = response.getStatus() < 400;
+        } finally {
+            if (!succeeded) {
+                response.setHeader(HttpHeaders.CACHE_CONTROL, CacheControl.noStore().getHeaderValue());
+            }
+        }
     }
 }

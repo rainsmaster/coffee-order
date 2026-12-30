@@ -91,7 +91,8 @@ export const DepartmentProvider = ({ children }) => {
 
   // 부서 목록 새로고침
   const refreshDepartments = useCallback(async () => {
-    await loadDepartments();
+    const list = await loadDepartments();
+    setSelectedDepartmentState((current) => list.find((item) => item.id === current?.id) || current);
   }, [loadDepartments]);
 
   const value = {

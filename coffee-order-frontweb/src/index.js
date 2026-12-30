@@ -1,3 +1,4 @@
+import './utils/safeStorage'; // 다른 화면 파일보다 먼저 불러야 한다
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import './styles/layers.css';
@@ -30,7 +31,7 @@ reportWebVitals();
 // PWA Service Worker 등록
 serviceWorkerRegistration.register({
   onSuccess: () => {
-    console.log('앱이 오프라인 사용을 위해 캐시되었습니다.');
+    console.log('오프라인 안내 화면을 저장했습니다.');
   },
   onUpdate: () => {
     console.log('새 버전이 사용 가능합니다. 페이지를 새로고침하세요.');

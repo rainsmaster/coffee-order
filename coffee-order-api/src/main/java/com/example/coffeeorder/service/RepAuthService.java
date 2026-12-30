@@ -19,7 +19,7 @@ import java.util.UUID;
  * 팀 대표 인증.
  * - PIN은 숫자 6자리, SHA-256+salt 해시 저장 (관리자도 평문 조회 불가)
  * - 로그인 실패 5회 시 10분 잠금
- * - 로그인 성공 시 rep 토큰(UUID)을 Redis에 12시간 TTL로 저장 (rep:token:{token}=memberId)
+ * - 로그인 성공 시 rep 토큰(UUID)을 Redis에 12시간 TTL로 저장 (rep:token:{token}=memberId:pinSalt)
  */
 @Slf4j
 @Service
@@ -36,8 +36,9 @@ public class RepAuthService {
     private final PinCrypto pinCrypto;
     private final TwosomeCredentialCrypto twosomeCredentialCrypto;
     private final StringRedisTemplate stringRedisTemplate;
+    private final TwosomeStoreIntegrationService twosomeStoreIntegrationService;
 
-    @Transactional
+    @Transactional(noRollbackFor = AuthException.class)
     public RepLoginResult registerRep(Long teamId, String pin) {
         Team team = teamRepository.findById(teamId)
                 .filter(t -> "N".equals(t.getDelYn()))
@@ -73,7 +74,7 @@ public class RepAuthService {
      * 대표 로그인. 성공 시 토큰 발급.
      * PIN 미설정 상태이면 errorCode=PIN_NOT_SET 예외.
      */
-    @Transactional
+    @Transactional(noRollbackFor = AuthException.class)
     public RepLoginResult login(Long memberId, String pin) {
         Member member = requireActiveMember(memberId);
 
@@ -88,8 +89,7 @@ public class RepAuthService {
         memberRepository.save(member);
 
         String token = UUID.randomUUID().toString();
-        stringRedisTemplate.opsForValue()
-                .set(TOKEN_KEY_PREFIX + token, String.valueOf(member.getId()), TOKEN_TTL);
+        stringRedisTemplate.opsForValue().set(TOKEN_KEY_PREFIX + token, tokenValue(member), TOKEN_TTL);
         log.info("Rep logged in: memberId={}", memberId);
 
         return new RepLoginResult(token, member.getName(),
@@ -97,9 +97,9 @@ public class RepAuthService {
     }
 
     /**
-     * PIN 변경 (현재 PIN 확인). 성공 시 실패 카운트 초기화.
+     * PIN 변경 (현재 PIN 확인). 성공 시 실패 카운트를 초기화하고 다른 기기의 로그인을 끝낸다.
      */
-    @Transactional
+    @Transactional(noRollbackFor = AuthException.class)
     public void changePin(String token, String currentPin, String newPin) {
         Member member = resolveByToken(token);
         if (!pinCrypto.isValidPinFormat(newPin)) {
@@ -113,6 +113,7 @@ public class RepAuthService {
         member.setPinFailCount(0);
         member.setPinLockedUntil(null);
         memberRepository.save(member);
+        stringRedisTemplate.opsForValue().set(TOKEN_KEY_PREFIX + token, tokenValue(member), TOKEN_TTL);
         log.info("PIN changed for memberId={}", member.getId());
     }
 
@@ -123,25 +124,53 @@ public class RepAuthService {
         if (token == null || token.isBlank()) {
             throw new AuthException("대표 로그인이 필요합니다.");
         }
-        String memberId = stringRedisTemplate.opsForValue().get(TOKEN_KEY_PREFIX + token);
-        if (memberId == null) {
-            throw new AuthException("대표 로그인이 만료되었습니다. 다시 로그인해주세요.");
+        String value = stringRedisTemplate.opsForValue().get(TOKEN_KEY_PREFIX + token);
+        if (value != null) {
+            Member member = requireActiveMember(Long.valueOf(value.split(":")[0]));
+            if (value.equals(tokenValue(member))) {
+                return member;
+            }
         }
-        return requireActiveMember(Long.valueOf(memberId));
+        throw new AuthException("대표 로그인이 만료되었습니다. 다시 로그인해주세요.");
+    }
+
+    /** PIN 을 바꾸면 salt 가 달라져 그 전에 발급한 토큰은 맞지 않게 된다 */
+    private static String tokenValue(Member member) {
+        return member.getId() + ":" + member.getPinSalt();
     }
 
     /**
      * rep 토큰으로 멤버 ID 조회. 토큰 없음/만료/멤버 없음 시 empty (예외 없음).
      */
     public java.util.Optional<Long> resolveMemberIdIfValid(String token) {
-        if (token == null || token.isBlank()) {
+        try {
+            return java.util.Optional.of(resolveByToken(token).getId());
+        } catch (AuthException e) {
             return java.util.Optional.empty();
         }
-        String memberId = stringRedisTemplate.opsForValue().get(TOKEN_KEY_PREFIX + token);
-        if (memberId == null) {
-            return java.util.Optional.empty();
-        }
-        return java.util.Optional.of(Long.valueOf(memberId));
+    }
+
+    /**
+     * 대표 해제. 지난 주문이 참조하므로 행은 남기고 저장된 투썸 계정과 연동은 지운다.
+     * 투썸 응답을 기다리는 동안 DB 연결을 잡지 않도록 트랜잭션 밖에서 부른다.
+     */
+    public void releaseRep(Member member) {
+        member.setDelYn("Y");
+        member.setTwosomeId(null);
+        member.setTwosomePw(null);
+        memberRepository.save(member);
+        twosomeStoreIntegrationService.logout(TwosomeStoreIntegrationService.repSessionKey(member.getId()));
+        log.info("Released rep: memberId={}", member.getId());
+    }
+
+    /** 팀원을 삭제하기 전에 그 팀원의 대표 등록을 해제한다 */
+    public void releaseRepsOfTeam(Long teamId) {
+        memberRepository.findAllByTeam_IdAndDelYn(teamId, "N").forEach(this::releaseRep);
+    }
+
+    /** 부서를 삭제하기 전에 소속 대표를 모두 해제한다 */
+    public void releaseRepsOfDepartment(Long departmentId) {
+        memberRepository.findByTeam_Department_IdAndDelYnOrderByIdAsc(departmentId, "N").forEach(this::releaseRep);
     }
 
     /**

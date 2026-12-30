@@ -103,7 +103,7 @@ public class OrderCartService {
                 twosomeStoreIntegrationService.adjustCartItemQty(sessionKey, line.getCartNo(),
                         new TwosomeCartQtyAdjustRequest(line.getCartDtlNo(), line.getQty() - 1,
                                 objectMapper.convertValue(cstmInfo, new TypeReference<>() {
-                                })));
+                                }), line.getQty()));
             } else {
                 twosomeStoreIntegrationService.removeCartItem(sessionKey, line.getCartNo(), line.getCartDtlNo());
             }

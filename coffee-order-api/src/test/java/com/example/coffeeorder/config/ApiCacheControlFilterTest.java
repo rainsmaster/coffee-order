@@ -1,11 +1,14 @@
 package com.example.coffeeorder.config;
 
 import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletResponse;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 
 class ApiCacheControlFilterTest {
@@ -34,5 +37,20 @@ class ApiCacheControlFilterTest {
 
         assertThat(orderResponse.getHeader("Cache-Control")).isEqualTo("no-store");
         assertThat(postResponse.getHeader("Cache-Control")).isEqualTo("no-store");
+    }
+
+    @Test
+    void doesNotCacheFailedPublicReads() throws Exception {
+        MockHttpServletResponse failed = new MockHttpServletResponse();
+        filter.doFilter(new MockHttpServletRequest("GET", "/api/twosome-menus"), failed,
+                (request, response) -> ((HttpServletResponse) response).setStatus(500));
+        MockHttpServletResponse thrown = new MockHttpServletResponse();
+        assertThatThrownBy(() -> filter.doFilter(new MockHttpServletRequest("GET", "/api/twosome-menus"), thrown,
+                (request, response) -> {
+                    throw new ServletException("db");
+                })).isInstanceOf(ServletException.class);
+
+        assertThat(failed.getHeader("Cache-Control")).isEqualTo("no-store");
+        assertThat(thrown.getHeader("Cache-Control")).isEqualTo("no-store");
     }
 }

@@ -1,7 +1,7 @@
 import { isWithinStoreHours } from './storeHours';
 
 describe('매장 영업시간 판정', () => {
-  const at = (hour, minute) => new Date(2026, 10, 8, hour, minute);
+  const at = (hour, minute) => new Date(Date.UTC(2026, 10, 8, hour - 9, minute)); // 기기 시간대와 무관하게 한국 시각
 
   test('영업 시작과 종료 경계를 구분한다', () => {
     const info = { ordTime: '08:00 ~ 20:50' };

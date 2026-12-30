@@ -57,16 +57,6 @@
   font-size: 0.88rem;
 }
 
-.admin-login-card input {
-  width: 100%;
-  padding: 0.65rem 0.8rem;
-  margin-bottom: 0.9rem;
-  border: 1px solid #ccc;
-  border-radius: 6px;
-  font-size: 0.95rem;
-  box-sizing: border-box;
-}
-
 /* 공통 버튼 */
 .admin-btn {
   padding: 0.5rem 1rem;
@@ -255,7 +245,7 @@
   }
 }
 
-.no-data {
+.admin-page .no-data {
   color: #888;
   font-size: 0.9rem;
   padding: 1rem 0;

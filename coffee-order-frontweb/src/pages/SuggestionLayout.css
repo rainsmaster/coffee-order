@@ -76,7 +76,7 @@
 }
 
 .suggestion-page .suggestion-item.pinned {
-  border-left: 3px solid var(--color-warning);
+  border-left: 3px solid var(--color-text-warning);
   background: var(--color-background-yellow);
 }
 
@@ -93,7 +93,7 @@
 
 .suggestion-page .pin-badge,
 .suggestion-page .detail-header h2.pinned-title {
-  color: var(--color-warning);
+  color: var(--color-text-warning);
 }
 
 .suggestion-page .comment-count {
@@ -211,13 +211,13 @@
 }
 
 .suggestion-page .action-btn.admin {
-  border-color: var(--color-warning);
+  border-color: var(--color-text-warning);
   background: var(--color-surface);
-  color: var(--color-warning);
+  color: var(--color-text-warning);
 }
 
 .suggestion-page .action-btn.admin:hover {
-  background: var(--color-warning);
+  background: var(--color-text-warning);
   color: #fff;
 }
 

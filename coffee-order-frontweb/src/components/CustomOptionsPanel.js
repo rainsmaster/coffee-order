@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Text } from '@astryxdesign/core/Text';
 import './CustomOptionsPanel.css';
 
 const CustomOptionsPanel = ({ customOptions, selectedCustom, onChange, onClose, disabled = false }) => {
@@ -184,6 +185,9 @@ const CustomOptionsPanel = ({ customOptions, selectedCustom, onChange, onClose, 
                             </button>
                           )}
                         </div>
+                      )}
+                      {group.toggleable && isChecked && !selectedKey && (
+                        <Text type="supporting" role="status">세부 옵션을 선택해야 주문에 반영됩니다.</Text>
                       )}
                       {(!group.toggleable || isChecked) && (
                         <div className="custom-choice-options">

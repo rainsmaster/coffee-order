@@ -62,8 +62,8 @@ function registerValidSW(swUrl, config) {
                 config.onUpdate(registration);
               }
             } else {
-              // 콘텐츠가 오프라인 사용을 위해 캐시됨
-              console.log('콘텐츠가 오프라인 사용을 위해 캐시되었습니다.');
+              // 오프라인 안내 화면만 저장한다
+              console.log('오프라인 안내 화면을 저장했습니다.');
 
               if (config && config.onSuccess) {
                 config.onSuccess(registration);
@@ -101,7 +101,7 @@ function checkValidServiceWorker(swUrl, config) {
       }
     })
     .catch(() => {
-      console.log('인터넷 연결 없음. 앱이 오프라인 모드로 실행됩니다.');
+      console.log('인터넷 연결 없음');
     });
 }
 

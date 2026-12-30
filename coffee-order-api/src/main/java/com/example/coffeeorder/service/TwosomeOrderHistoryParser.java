@@ -29,6 +29,8 @@ public class TwosomeOrderHistoryParser {
     private static final Pattern CUST_NO = Pattern.compile("var\\s+custNo\\s*=\\s*\\\"([^\\\"]+)\\\"");
     private static final Pattern UNIT_PRICE = Pattern.compile("상품금액\\s*([\\d,]+)원");
     private static final Pattern LINE_PRICE = Pattern.compile("수량/주문금액\\s*\\d+개\\s*/\\s*([\\d,]+)원");
+    // 주문일시의 연도와 주소의 번지는 뒤에 "원" 이 없다
+    private static final Pattern PAYMENT_AMOUNT = Pattern.compile("([\\d,]+)\\s*원(?![가-힣])");
     private static final Pattern RECEIPT_FIELD = Pattern.compile("^\\[([^]]+)]\\s*(.*)$");
 
     public List<TwosomeOrderHistory.Summary> parseList(JsonNode body) {
@@ -104,7 +106,7 @@ public class TwosomeOrderHistoryParser {
             if (value.startsWith(label)) {
                 value = normalized(value.substring(label.length()));
             }
-            Integer amount = parseMoney(value);
+            Integer amount = matchMoney(PAYMENT_AMOUNT, value);
             if (label != null && amount != null) {
                 paymentAmounts.putIfAbsent(label, amount);
             }
@@ -189,7 +191,7 @@ public class TwosomeOrderHistoryParser {
             boolean changeComplete = !typeChangeCode.isEmpty() && !customChangeCode.isEmpty();
             boolean addPartial = !typeAddCode.isEmpty() != !customAddCode.isEmpty();
             boolean changePartial = !typeChangeCode.isEmpty() != !customChangeCode.isEmpty();
-            if (quantity <= 0 || groupCode == null || groupCode.isBlank()
+            if ((quantity <= 0 && !changeComplete) || groupCode == null || groupCode.isBlank()
                     || (!addComplete && !changeComplete) || addPartial || changePartial) {
                 throw new TwosomeStoreException("퍼스널 옵션의 코드·수량이 불완전해 자동 연결하지 않습니다.");
             }
@@ -200,7 +202,7 @@ public class TwosomeOrderHistoryParser {
                     customAddCode,
                     typeChangeCode,
                     customChangeCode,
-                    quantity));
+                    Math.max(1, quantity)));
         }
         return List.copyOf(options);
     }

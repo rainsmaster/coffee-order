@@ -44,8 +44,9 @@ scripts/backup-mysql-nas.sh
 /bin/sh /volume1/docker/mywebsite/scripts/backup-mysql-nas.sh
 ```
 
-7. 저장한 뒤 작업을 선택하고 `실행`을 눌러 즉시 한 번 시험한다.
-8. File Station에서 `docker/mywebsite/backups/mysql/coffee_order_YYYYMMDD_HHMMSS.sql.gz` 파일이 생성됐는지 확인한다.
+7. 같은 작업 설정에서 실행 결과를 이메일로 받도록 켜고, 스크립트가 비정상 종료될 때만 받는 항목도 함께 선택한다. 영문 화면 표기는 `Send run details by email`, `Send run details only when the script terminates abnormally`다. 백업 실패를 알리는 다른 수단이 없으므로 꼭 설정하고, 메일 발송 자체는 `제어판 > 알림`에서 먼저 설정한다.
+8. 저장한 뒤 작업을 선택하고 `실행`을 눌러 즉시 한 번 시험한다.
+9. File Station에서 `docker/mywebsite/backups/mysql/coffee_order_YYYYMMDD_HHMMSS.sql.gz` 파일이 생성됐는지 확인한다.
 
 보관 기간만 바꾸려면 실행 명령을 다음처럼 설정한다. 예시는 60일이다.
 
@@ -93,11 +94,21 @@ gzip -dc /volume1/docker/mywebsite/backups/mysql/백업파일.sql.gz | grep '^--
 
 ## 실제 장애 시 복원
 
-다음 명령은 현재 운영 테이블을 덮어쓴다. 복원 날짜 이후의 주문과 변경 사항은 사라질 수 있다. 반드시 복원할 백업 파일을 확인하고, 가능하면 현재 상태도 추가로 백업한 뒤 진행한다.
+다음 명령은 현재 운영 DB를 지우고 백업 시점으로 되돌린다. 복원 날짜 이후의 주문과 변경 사항은 사라진다.
 
 1. Container Manager에서 `coffee-order` 앱 컨테이너만 중지한다. `coffee-mysql`은 실행 상태로 둔다.
-2. 아래 명령의 `백업파일.sql.gz`를 실제 파일명으로 바꾼다.
-3. NAS에서 다음 명령으로 기존 `coffee_order`에 복원한다.
+2. 백업 스크립트로 현재 상태를 한 번 더 백업하고, 복원할 파일의 압축 무결성과 완료 표시를 위 명령으로 확인한다. 복원할 파일 확인에 실패하면 멈춘다. DB가 망가져 현재 상태를 백업하지 못하면, 지금 데이터를 잃어도 되는지 정한 뒤 진행한다.
+3. NAS에서 다음 명령으로 `coffee_order`를 비운다. 비우지 않고 덮어쓰면, 백업 뒤에 새로 생긴 테이블이 남아 앱이 `Table ... already exists` 오류로 시작되지 않는다.
+
+```sh
+sudo /usr/local/bin/docker exec coffee-mysql sh -c '
+  MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql \
+    -h 127.0.0.1 -u root \
+    -e "DROP DATABASE \`$MYSQL_DATABASE\`; CREATE DATABASE \`$MYSQL_DATABASE\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+'
+```
+
+4. 아래 명령의 `백업파일.sql.gz`를 실제 파일명으로 바꿔 복원한다.
 
 ```sh
 gzip -dc /volume1/docker/mywebsite/backups/mysql/백업파일.sql.gz | \
@@ -108,7 +119,7 @@ gzip -dc /volume1/docker/mywebsite/backups/mysql/백업파일.sql.gz | \
   '
 ```
 
-4. 건수와 최신 주문일을 확인한다.
+5. 건수와 최신 주문일을 확인한다.
 
 ```sh
 sudo /usr/local/bin/docker exec coffee-mysql sh -c '
@@ -118,7 +129,7 @@ sudo /usr/local/bin/docker exec coffee-mysql sh -c '
 '
 ```
 
-5. Container Manager에서 `coffee-order` 앱을 시작하고 실제 화면에서 부서·팀·메뉴·주문 내역을 확인한다.
+6. Container Manager에서 `coffee-order` 앱을 시작한다. 백업 뒤에 추가된 테이블과 컬럼은 앱이 시작되면서 만들어진다. 실제 화면에서 부서·팀·메뉴·주문 내역을 확인한다.
 
 ## NAS 장애에 대비한 추가 백업
 

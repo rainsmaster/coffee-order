@@ -45,3 +45,8 @@ iOS에서 PWA 실행 시 표시되는 시작 화면입니다.
 ## 참고사항
 - 스플래시 이미지가 없어도 PWA는 정상 작동합니다
 - 단, iOS에서 앱 시작 시 흰 화면이 잠깐 보일 수 있습니다
+- 파일이 없어 `public/index.html` 의 시작 이미지 링크는 빼 두었습니다. 이미지를 추가할 때 기기별 링크도 함께 넣어주세요
+
+```html
+<link rel="apple-touch-startup-image" href="%PUBLIC_URL%/splash/splash-1170x2532.png" media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3)" />
+```

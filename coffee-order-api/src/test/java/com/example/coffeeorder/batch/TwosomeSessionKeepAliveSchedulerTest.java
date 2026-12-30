@@ -5,6 +5,7 @@ import com.example.coffeeorder.exception.TwosomeStoreException;
 import com.example.coffeeorder.exception.TwosomeStoreSessionExpiredException;
 import com.example.coffeeorder.service.TwosomeAutoReloginService;
 import com.example.coffeeorder.service.TwosomeHealthService;
+import com.example.coffeeorder.service.TwosomePaymentObservationService;
 import com.example.coffeeorder.service.TwosomeStoreIntegrationService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,12 +28,27 @@ class TwosomeSessionKeepAliveSchedulerTest {
     private TwosomeAutoReloginService autoReloginService;
     @Mock
     private TwosomeHealthService healthService;
+    @Mock
+    private TwosomePaymentObservationService paymentObservationService;
 
     private TwosomeSessionKeepAliveScheduler scheduler;
 
     @BeforeEach
     void setUp() {
-        scheduler = new TwosomeSessionKeepAliveScheduler(integrationService, autoReloginService, healthService);
+        scheduler = new TwosomeSessionKeepAliveScheduler(
+                integrationService, autoReloginService, healthService, paymentObservationService);
+    }
+
+    @Test
+    void checksPaymentOnlyForRepresentativesWithALiveSession() {
+        when(integrationService.getRepSessionMemberIds()).thenReturn(List.of(7L, 8L));
+        when(integrationService.keepAliveRepSession(7L)).thenReturn(true);
+        when(integrationService.keepAliveRepSession(8L)).thenReturn(false);
+
+        scheduler.keepAlive();
+
+        verify(paymentObservationService).refresh(7L);
+        verify(paymentObservationService, never()).refresh(8L);
     }
 
     @Test

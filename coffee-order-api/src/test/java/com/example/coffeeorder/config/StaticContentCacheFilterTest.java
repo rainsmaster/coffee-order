@@ -50,6 +50,27 @@ class StaticContentCacheFilterTest {
     }
 
     @Test
+    void doesNotCacheOldImageUnderNewVersionUntilItIsDownloaded() throws Exception {
+        Path image = dataPath.resolve("images/twosome/10100002.jpg.webp");
+        Files.createDirectories(image.getParent());
+        Files.write(image, new byte[]{1, 2});
+        Path source = dataPath.resolve("images/twosome/10100002.jpg.source");
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/images/twosome/10100002.jpg.webp");
+        request.setParameter("imageVersion", "10100002_new.jpg");
+
+        Files.writeString(source, "/menu_image/10100002_old.jpg");
+        MockHttpServletResponse beforeDownload = new MockHttpServletResponse();
+        filter.doFilter(request, beforeDownload, mock(FilterChain.class));
+
+        Files.writeString(source, "/menu_image/10100002_new.jpg");
+        MockHttpServletResponse afterDownload = new MockHttpServletResponse();
+        filter.doFilter(request, afterDownload, mock(FilterChain.class));
+
+        assertThat(beforeDownload.getHeader("Cache-Control")).isEqualTo("no-store");
+        assertThat(afterDownload.getHeader("Cache-Control")).contains("max-age=31536000", "immutable");
+    }
+
+    @Test
     void doesNotCacheMissingImages() throws Exception {
         MockHttpServletRequest request = new MockHttpServletRequest("GET", "/images/twosome/missing.png.webp");
         MockHttpServletResponse response = new MockHttpServletResponse();

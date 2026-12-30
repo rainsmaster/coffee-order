@@ -12,6 +12,73 @@ body {
   display: flex;
 }
 
+/* 여러 화면이 함께 쓰는 규칙. 화면 CSS 는 그 화면을 열어야 불러오므로 여기에 둔다 */
+.loading {
+  text-align: center;
+  padding: var(--spacing-8);
+  font-size: var(--text-body-size);
+  color: var(--color-muted);
+}
+
+.cart-qty-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.cart-qty-btn {
+  width: 1.6rem;
+  height: 1.6rem;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  background-color: #fff;
+  color: #333;
+  font-size: 0.95rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.cart-qty-btn:disabled {
+  color: #bbb;
+  border-color: #e0e0e0;
+  cursor: not-allowed;
+}
+
+.cart-qty {
+  min-width: 1.4rem;
+  text-align: center;
+  font-weight: 600;
+}
+
+.twosome-captcha-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.twosome-captcha-img {
+  width: 160px;
+  height: auto;
+  border: 1px solid #ddd;
+  border-radius: 6px;
+  background-color: #fff;
+}
+
+.twosome-captcha-loading {
+  width: 160px;
+  height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #888;
+  font-size: 0.85rem;
+  border: 1px dashed #ccc;
+  border-radius: 6px;
+  background-color: #fff;
+}
+
 .bottom-nav {
   display: none;
 }

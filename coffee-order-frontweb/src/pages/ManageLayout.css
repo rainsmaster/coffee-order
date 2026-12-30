@@ -134,7 +134,6 @@
 .manage-page .modal-form input,
 .manage-page .modal-form select,
 .manage-page .twosome-login-form input,
-.manage-page .admin-login-card input,
 .manage-page .admin-form-row input,
 .manage-page .admin-form-row select {
   padding: 0.6rem 0.75rem;
@@ -148,7 +147,6 @@
 .manage-page .modal-form input:focus-visible,
 .manage-page .modal-form select:focus-visible,
 .manage-page .twosome-login-form input:focus-visible,
-.manage-page .admin-login-card input:focus-visible,
 .manage-page .admin-form-row input:focus-visible,
 .manage-page .admin-form-row select:focus-visible {
   border-color: var(--color-brand);
@@ -324,7 +322,7 @@
   border: 1px solid #eadfbd;
   border-radius: var(--radius-control);
   background: #fff9e9;
-  color: var(--color-warning);
+  color: var(--color-text-warning);
 }
 
 .manage-page .admin-login-card {

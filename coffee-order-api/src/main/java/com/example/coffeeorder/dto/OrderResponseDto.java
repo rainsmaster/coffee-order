@@ -5,7 +5,6 @@ import com.fasterxml.jackson.annotation.JsonPropertyDescription;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
-import org.springframework.web.util.HtmlUtils;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -42,11 +41,11 @@ public class OrderResponseDto {
         OrderResponseDto dto = new OrderResponseDto();
         dto.setId(order.getId());
         dto.setTeamId(order.getTeam().getId());
-        dto.setTeamName(sanitize(order.getTeam().getName()));
+        dto.setTeamName(order.getTeam().getName());
         // menuType이 null인 경우 CUSTOM으로 처리 (기존 데이터 호환)
         String menuType = order.getMenuType() != null ? order.getMenuType() : "CUSTOM";
         dto.setMenuType(menuType);
-        dto.setPersonalOption(sanitize(order.getPersonalOption()));
+        dto.setPersonalOption(order.getPersonalOption());
         dto.setOrderDate(order.getOrderDate());
         dto.setCreatedTime(order.getCreatedTime());
         dto.setCartReflectedAt(order.getCartReflectedAt());
@@ -62,8 +61,8 @@ public class OrderResponseDto {
         // 메뉴 이름 결정: TWOSOME이면 투썸 메뉴 이름, 레거시 CUSTOM이면 personal_option 값을 메뉴 이름처럼 사용
         if ("TWOSOME".equals(menuType) && order.getTwosomeMenu() != null) {
             dto.setTwosomeMenuId(order.getTwosomeMenu().getId());
-            dto.setTwosomeMenuName(sanitize(order.getTwosomeMenu().getMenuNm()));
-            dto.setTwosomeMenuCategory(sanitize(order.getTwosomeMenu().getMidNm()));
+            dto.setTwosomeMenuName(order.getTwosomeMenu().getMenuNm());
+            dto.setTwosomeMenuCategory(order.getTwosomeMenu().getMidNm());
             dto.setTwosomeMenuCode(order.getTwosomeMenu().getMenuCd());
             dto.setTwosomeMenuMidCd(order.getTwosomeMenu().getMidCd());
             dto.setMenuName(dto.getTwosomeMenuName());
@@ -72,11 +71,5 @@ public class OrderResponseDto {
         }
 
         return dto;
-    }
-
-    private static String sanitize(String value) {
-        // JSON API에서는 Jackson이 자동으로 이스케이프하지만,
-        // 정적 분석 도구를 만족시키기 위해 명시적으로 처리
-        return value != null ? HtmlUtils.htmlEscape(value) : null;
     }
 }

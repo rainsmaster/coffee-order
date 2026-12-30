@@ -3,7 +3,6 @@ package com.example.coffeeorder.controller;
 import com.example.coffeeorder.entity.TwosomeMenu;
 import com.example.coffeeorder.service.TwosomeMenuService;
 import lombok.RequiredArgsConstructor;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -24,9 +23,10 @@ public class TwosomeMenuController {
     public ResponseEntity<Map<String, List<TwosomeMenu>>> getAllMenus() {
         List<TwosomeMenu> menus = twosomeMenuService.findAllActive();
 
-        // 중분류(midNm)별로 그룹화
+        // 중분류(midNm)별로 그룹화. 분류가 빈 메뉴 하나 때문에 목록 전체가 실패하지 않게 한다
         Map<String, List<TwosomeMenu>> groupedMenus = menus.stream()
-                .collect(Collectors.groupingBy(TwosomeMenu::getMidNm));
+                .collect(Collectors.groupingBy(menu -> menu.getMidNm() == null || menu.getMidNm().isBlank()
+                        ? "기타" : menu.getMidNm()));
 
         return ResponseEntity.ok(groupedMenus);
     }
@@ -56,54 +56,5 @@ public class TwosomeMenuController {
     public ResponseEntity<List<TwosomeMenu>> getMenusByCategory(@PathVariable String midNm) {
         List<TwosomeMenu> menus = twosomeMenuService.findByMidNm(midNm);
         return ResponseEntity.ok(menus);
-    }
-
-    // 메뉴 생성
-    @PostMapping
-    public ResponseEntity<TwosomeMenu> createMenu(@RequestBody TwosomeMenu menu) {
-        TwosomeMenu savedMenu = twosomeMenuService.save(menu);
-        return ResponseEntity.status(HttpStatus.CREATED).body(savedMenu);
-    }
-
-    // 일괄 저장
-    @PostMapping("/bulk")
-    public ResponseEntity<List<TwosomeMenu>> saveAllMenus(@RequestBody List<TwosomeMenu> menus) {
-        List<TwosomeMenu> savedMenus = twosomeMenuService.saveAll(menus);
-        return ResponseEntity.status(HttpStatus.CREATED).body(savedMenus);
-    }
-
-    // 메뉴 수정
-    @PutMapping("/{id}")
-    public ResponseEntity<TwosomeMenu> updateMenu(@PathVariable Long id, @RequestBody TwosomeMenu menu) {
-        return twosomeMenuService.findById(id)
-                .map(existingMenu -> {
-                    existingMenu.setMenuNm(menu.getMenuNm());
-                    existingMenu.setEnMenuNm(menu.getEnMenuNm());
-                    existingMenu.setGrtCd(menu.getGrtCd());
-                    existingMenu.setGrtNm(menu.getGrtNm());
-                    existingMenu.setMidCd(menu.getMidCd());
-                    existingMenu.setMidNm(menu.getMidNm());
-                    existingMenu.setMenuImg(menu.getMenuImg());
-                    existingMenu.setMenuImg01(menu.getMenuImg01());
-                    existingMenu.setMenuImg02(menu.getMenuImg02());
-                    existingMenu.setMenuImg03(menu.getMenuImg03());
-                    existingMenu.setBadgCd(menu.getBadgCd());
-                    existingMenu.setBadgNm(menu.getBadgNm());
-                    existingMenu.setSortOrd(menu.getSortOrd());
-                    existingMenu.setDmDisplayNo(menu.getDmDisplayNo());
-                    TwosomeMenu updatedMenu = twosomeMenuService.save(existingMenu);
-                    return ResponseEntity.ok(updatedMenu);
-                })
-                .orElse(ResponseEntity.notFound().build());
-    }
-
-    // 메뉴 삭제 (소프트 삭제)
-    @DeleteMapping("/{id}")
-    public ResponseEntity<Void> deleteMenu(@PathVariable Long id) {
-        if (twosomeMenuService.findById(id).isPresent()) {
-            twosomeMenuService.softDelete(id);
-            return ResponseEntity.noContent().build();
-        }
-        return ResponseEntity.notFound().build();
     }
 }

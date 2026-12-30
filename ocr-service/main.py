@@ -25,6 +25,10 @@ PREPROCESS_BLUR = 25
 PREPROCESS_MARGIN = 28
 BORDER_STRIP_PX = 6
 
+# 투썸 캡차는 208x50. 큰 그림은 4배로 확대할 때 메모리를 다 쓸 수 있어 열지 않는다
+# (화소가 이 값의 2배를 넘으면 오류. 4배로 확대한 그림을 다시 읽을 때도 적용)
+Image.MAX_IMAGE_PIXELS = 1_000_000
+
 
 class OcrResult(BaseModel):
     digits: str | None

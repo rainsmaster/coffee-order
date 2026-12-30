@@ -37,7 +37,7 @@ public class TwosomeHealthResponse {
     }
 
     /**
-     * 유형별 지표. ok = 최근 24시간 내 실패 없음.
+     * 유형별 마지막 성공과 실패
      */
     @Data
     @NoArgsConstructor
@@ -47,6 +47,5 @@ public class TwosomeHealthResponse {
         private LocalDateTime lastSuccessAt;
         private LocalDateTime lastFailureAt;
         private String lastMessage;
-        private boolean ok;
     }
 }

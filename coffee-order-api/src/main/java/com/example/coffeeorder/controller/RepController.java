@@ -26,11 +26,13 @@ import com.example.coffeeorder.repository.MemberRepository;
 import com.example.coffeeorder.service.RepAuthService;
 import com.example.coffeeorder.service.TwosomeStoreIntegrationService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,6 +40,7 @@ import java.util.Map;
 /**
  * 팀 대표용 공개 API (로그인/PIN 설정/목록) + 본인 API (X-Rep-Token).
  */
+@Slf4j
 @RestController
 @RequiredArgsConstructor
 @CrossOrigin(origins = "http://localhost:3000")
@@ -156,7 +159,8 @@ public class RepController {
             Member member = repAuthService.resolveByToken(token);
             TwosomeLoginRequest loginRequest = new TwosomeLoginRequest(
                     request.getContextId(), request.getLoginId(), request.getLoginPwd(), request.getAnswerCd());
-            TwosomeLoginResponse response = twosomeStoreIntegrationService.loginForRep(member.getId(), loginRequest);
+            TwosomeLoginResponse response = withCartLock(member.getId(),
+                    () -> twosomeStoreIntegrationService.loginForRep(member.getId(), loginRequest));
             if ("SUCCESS".equals(response.getStatus())) {
                 // 로그인 성공 시 입력받은 자격증명을 해당 대표 계정으로 저장 (암호화)
                 repAuthService.registerTwosomeAccount(token, request.getLoginId(), request.getLoginPwd());
@@ -166,8 +170,8 @@ public class RepController {
         RepAuthService.TwosomeCredentials credentials = repAuthService.requireTwosomeCredentials(token);
         TwosomeLoginRequest loginRequest = new TwosomeLoginRequest(
                 request.getContextId(), credentials.twosomeId(), credentials.twosomePw(), request.getAnswerCd());
-        return ResponseEntity.ok(twosomeStoreIntegrationService.loginForRep(
-                credentials.memberId(), loginRequest));
+        return ResponseEntity.ok(withCartLock(credentials.memberId(),
+                () -> twosomeStoreIntegrationService.loginForRep(credentials.memberId(), loginRequest)));
     }
 
     @PostMapping("/api/rep/twosome/logout")
@@ -197,8 +201,33 @@ public class RepController {
             @RequestBody TwosomeCartAddRequest request) {
         Long memberId = resolveTargetMemberId(token, request.getTargetRepMemberId());
         requireActiveSession(memberId);
-        return ResponseEntity.ok(withCartLock(memberId, () -> twosomeStoreIntegrationService.addItemsToCart(
-                TwosomeStoreIntegrationService.repSessionKey(memberId), request)));
+        return ResponseEntity.ok(withCartLock(memberId, () -> {
+            paymentObservationService.linkPaidOrderBeforeAdd(memberId);
+            TwosomeCartAddResponse response = twosomeStoreIntegrationService.addItemsToCart(
+                    TwosomeStoreIntegrationService.repSessionKey(memberId), request);
+            startPaymentObservation(memberId, request, response);
+            return response;
+        }));
+    }
+
+    /** 담은 팀 주문의 결제를 지켜보기 시작한다. 담기는 이미 끝났으므로 실패해도 담기 결과를 그대로 돌려준다. */
+    private void startPaymentObservation(Long memberId, TwosomeCartAddRequest request,
+                                         TwosomeCartAddResponse response) {
+        List<Long> orderIds = new ArrayList<>();
+        for (int i = 0; i < response.getResults().size(); i++) { // 결과는 요청과 같은 순서
+            Long orderId = request.getItems().get(i).getOrderId();
+            if (response.getResults().get(i).isSuccess() && orderId != null) {
+                orderIds.add(orderId);
+            }
+        }
+        if (orderIds.isEmpty()) {
+            return;
+        }
+        try {
+            paymentObservationService.startObservation(memberId, orderIds);
+        } catch (RuntimeException e) {
+            log.warn("Payment observation did not start after cart add (repMemberId={})", memberId, e);
+        }
     }
 
     @PostMapping("/api/rep/twosome/cart/custom-list")
@@ -209,7 +238,7 @@ public class RepController {
         JsonNode list = twosomeStoreIntegrationService.getCartCustomList(
                 TwosomeStoreIntegrationService.repSessionKey(memberId),
                 request.getCartNo(), request.getCartDtlNo());
-        List<TwosomeCartCustomItemResponse> result = new java.util.ArrayList<>();
+        List<TwosomeCartCustomItemResponse> result = new ArrayList<>();
         if (list.isArray()) {
             for (JsonNode node : list) {
                 result.add(new TwosomeCartCustomItemResponse(
@@ -320,10 +349,11 @@ public class RepController {
         return ResponseEntity.ok(paymentObservationService.resetObservation(member.getId()));
     }
 
+    /** 담는 도중에 연동이 바뀌면 결과를 잘못 판단하므로 대표가 직접 하는 투썸 로그인도 같은 잠금을 쓴다 (자동 재로그인과 로그아웃은 쓰지 않음) */
     private <T> T withCartLock(Long memberId, java.util.function.Supplier<T> action) {
         String key = "twosome:payment-observer:lock:"
                 + TwosomeStoreIntegrationService.repSessionKey(memberId);
-        return lockService.tryWithLock(key, java.time.Duration.ofSeconds(2), java.time.Duration.ZERO, action)
+        return lockService.tryWithLock(key, java.time.Duration.ofSeconds(10), java.time.Duration.ZERO, action)
                 .orElseThrow(() -> new TwosomeStoreException(
                         "같은 대표의 장바구니 확인 작업이 진행 중입니다. 잠시 후 다시 시도해주세요."));
     }

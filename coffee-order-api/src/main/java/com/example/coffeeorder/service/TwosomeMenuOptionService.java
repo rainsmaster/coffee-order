@@ -6,6 +6,7 @@ import com.example.coffeeorder.dto.TwosomeVariantResolveResponse;
 import com.example.coffeeorder.entity.TwosomeMenu;
 import com.example.coffeeorder.exception.TwosomeStoreException;
 import com.example.coffeeorder.repository.TwosomeMenuRepository;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -30,7 +31,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * 투썸 메뉴 상세 옵션 관리.
  *
  * - 메뉴 상세 페이지(tsTsoMenuDetail.do)를 jsoup으로 파싱해 옵션 그룹을 추출하고
- *   twosome_menu.option_data(JSON)에 캐시한다 (옵션 구성이 변경된 메뉴는 새로고침 시 무효화).
+ *   twosome_menu.option_data(JSON)에 저장해 두고 쓴다 (예약 작업이 다시 읽어 바뀐 메뉴만 교체).
  * - 상세 페이지 조회에는 투썸 세션이 필요하므로 관리자 또는 대표 세션을 사용한다.
  * - 옵션 조합으로 변형 메뉴 코드를 조회한다 (getNewMenuInfoAjax).
  */
@@ -78,16 +79,42 @@ public class TwosomeMenuOptionService {
         String html = integrationService.fetchMenuDetailHtml(sessionKey, menuCd, menu.getMidCd());
         TwosomeMenuOptionsResponse parsed = parseDetailHtml(menuCd, html);
 
-        // 캐시 저장 (파싱 성공 시에만)
-        if (parsed.isParsed()) {
+        // 캐시 저장. 점검 화면도 "옵션 없음" 으로 읽히므로, 옵션이 없으면 이 메뉴의 화면이 맞을 때만 저장한다
+        if (parsed.isParsed() && (!parsed.getGroups().isEmpty() || html.contains(menuCd))) {
             try {
-                menu.setOptionData(objectMapper.writeValueAsString(parsed));
-                twosomeMenuRepository.save(menu);
+                twosomeMenuRepository.updateOptionData(menu.getId(), objectMapper.writeValueAsString(parsed));
             } catch (Exception e) {
                 log.warn("Failed to cache option data (menuCd={}): {}", menuCd, e.getMessage());
             }
+        } else if (parsed.isParsed()) {
+            log.warn("No options and no menu code in the detail page, not cached (menuCd={})", menuCd);
         }
         return parsed;
+    }
+
+    /**
+     * 저장된 옵션을 투썸 화면과 비교해 달라졌으면 교체한다.
+     * 화면에서 옵션을 하나도 찾지 못하면 저장본을 유지하고 실패로 알린다. 투썸 화면 구조가 바뀌었을 때 모든 메뉴의
+     * 옵션이 지워지는 것을 막는다. 투썸이 옵션을 모두 없앤 메뉴는 저장본이 남는다.
+     *
+     * @return 교체했으면 true
+     */
+    public boolean refreshMenuOptions(String sessionKey, TwosomeMenu menu) throws JsonProcessingException {
+        TwosomeMenuOptionsResponse stored =
+                objectMapper.readValue(menu.getOptionData(), TwosomeMenuOptionsResponse.class);
+        TwosomeMenuOptionsResponse latest = parseDetailHtml(menu.getMenuCd(),
+                integrationService.fetchMenuDetailHtml(sessionKey, menu.getMenuCd(), menu.getMidCd()));
+        if (latest.equals(stored)) {
+            return false;
+        }
+        if (latest.getGroups().isEmpty()) {
+            throw new TwosomeStoreException(
+                    "상세 화면에서 옵션을 찾지 못해 저장된 옵션을 유지했습니다. (" + latest.getMessage() + ")");
+        }
+        String optionData = objectMapper.writeValueAsString(latest);
+        twosomeMenuRepository.updateOptionData(menu.getId(), optionData);
+        log.info("Menu options changed (menuCd={}): {} -> {}", menu.getMenuCd(), menu.getOptionData(), optionData);
+        return true;
     }
 
     /**
@@ -107,8 +134,11 @@ public class TwosomeMenuOptionService {
         }
         String html = integrationService.getMenuCustomOptionsHtml(sessionKey, variantMenuCd);
         JsonNode parsed = parseCustomPanelHtml(variantMenuCd, html);
-        customOptionsCache.put(variantMenuCd,
-                new CachedCustomOptions(Instant.now().plus(CUSTOM_OPTIONS_CACHE_TTL), parsed));
+        // 퍼스널 옵션이 없는 메뉴는 응답이 비어 있다. 내용이 있는데 옵션이 없으면 점검 화면일 수 있어 저장하지 않는다
+        if (html == null || html.isBlank() || parsed.path("hasCustom").asBoolean()) {
+            customOptionsCache.put(variantMenuCd,
+                    new CachedCustomOptions(Instant.now().plus(CUSTOM_OPTIONS_CACHE_TTL), parsed));
+        }
         return parsed;
     }
 
@@ -306,7 +336,10 @@ public class TwosomeMenuOptionService {
         JsonNode body = integrationService.resolveVariantMenu(sessionKey, request.getMenuCd(), request.getOpts());
         String variantMenuCd = textOf(body, "MENU_CD");
         if (variantMenuCd == null || variantMenuCd.isBlank()) {
-            throw new TwosomeStoreException("변형 메뉴 코드를 조회하지 못했습니다.");
+            // 판매하지 않는 조합으로 본다. 다른 오류를 잘못 읽은 것이면 알아볼 수 있게 응답을 남긴다
+            log.warn("No variant for the options (menuCd={}, opts={}): {}", request.getMenuCd(), request.getOpts(),
+                    org.springframework.util.StringUtils.truncate(String.valueOf(body), 200));
+            return new TwosomeVariantResolveResponse(null, null, null, null); // 조회 실패(예외)와 구분한다
         }
         return new TwosomeVariantResolveResponse(
                 variantMenuCd,

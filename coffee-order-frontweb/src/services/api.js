@@ -16,7 +16,8 @@ const fetchAPI = async (url, options = {}) => {
 
     if (!response.ok) {
       const error = await response.json().catch(() => ({}));
-      throw Object.assign(new Error(error.error || `HTTP error! status: ${response.status}`),
+      // timestamp 가 있으면 Spring 기본 오류 응답이라 error 에 영문 상태 이름만 들어 있다
+      throw Object.assign(new Error((!error.timestamp && error.error) || `서버에서 정상 응답을 받지 못했습니다. (HTTP ${response.status})`),
         { detail: error.message, status: response.status });
     }
 
@@ -33,32 +34,38 @@ const fetchAPI = async (url, options = {}) => {
     return JSON.parse(text);
   } catch (error) {
     console.error('API Error:', error);
-    throw error;
+    // 연결이 끊기면 fetch 가 영문 TypeError 를 던진다. 화면에 그대로 보이지 않게 바꾼다
+    throw error instanceof TypeError ? new Error('서버와 통신하지 못했습니다. 인터넷 연결을 확인해주세요.') : error;
   }
 };
 
 // ==================== Department API ====================
+// 부서 목록은 브라우저와 Cloudflare 가 60초 저장한다. 부서를 고친 뒤에는 주소를 바꿔 옛 목록이 나오지 않게 한다
+let departmentsQuery = '';
+const changeDepartment = (url, options) => fetchAPI(url, options)
+  .finally(() => { departmentsQuery = `?t=${Date.now()}`; });
+
 export const departmentAPI = {
   // 전체 부서 조회
-  getAll: () => fetchAPI('/departments'),
+  getAll: () => fetchAPI(`/departments${departmentsQuery}`),
 
   // ID로 조회
   getById: (id) => fetchAPI(`/departments/${id}`),
 
   // 부서 생성
-  create: (department) => fetchAPI('/departments', {
+  create: (department) => changeDepartment('/departments', {
     method: 'POST',
     body: JSON.stringify(department),
   }),
 
   // 부서 수정
-  update: (id, department) => fetchAPI(`/departments/${id}`, {
+  update: (id, department) => changeDepartment(`/departments/${id}`, {
     method: 'PUT',
     body: JSON.stringify(department),
   }),
 
   // 부서 삭제
-  delete: (id) => fetchAPI(`/departments/${id}`, {
+  delete: (id) => changeDepartment(`/departments/${id}`, {
     method: 'DELETE',
   }),
 };
@@ -105,57 +112,25 @@ export const orderAPI = {
   }),
 
   // 주문 수정
-  update: (id, order, departmentId) => {
-    const params = departmentId ? `?departmentId=${departmentId}` : '';
-    return fetchAPI(`/orders/${id}${params}`, {
-      method: 'PUT',
-      body: JSON.stringify(order),
-    });
-  },
+  update: (id, order) => fetchAPI(`/orders/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify(order),
+  }),
 
   // 주문 삭제
   delete: (id) => fetchAPI(`/orders/${id}?removeFromCart=true`, {
     method: 'DELETE',
   }),
 
-  // 장바구니 반영 일시 일괄 마킹 (일괄 담기 성공 후)
-  markCartReflected: (orderIds, targetRepMemberId) => fetchAPI('/orders/cart-reflected', {
-    method: 'POST',
-    body: JSON.stringify({ orderIds, targetRepMemberId }),
-  }),
-
-  // 날짜별 메뉴 집계
-  getSummary: (date) => fetchAPI(`/orders/summary?date=${date}`),
-
-  // 특정 팀원의 오늘 주문 조회
-  getTodayByTeam: (teamId) => fetchAPI(`/orders/team/${teamId}/today`),
-
   // 특정 팀원의 최근 주문 조회
   getLatestByTeam: (teamId) => fetchAPI(`/orders/team/${teamId}/latest`),
-};
-
-// ==================== Settings API ====================
-export const settingsAPI = {
-  // 설정 조회 (부서별)
-  get: (departmentId) => fetchAPI(departmentId ? `/settings?departmentId=${departmentId}` : '/settings'),
-
-  // 설정 업데이트 (부서별)
-  update: (settings, departmentId) => {
-    const params = departmentId ? `?departmentId=${departmentId}` : '';
-    return fetchAPI(`/settings${params}`, {
-      method: 'PUT',
-      body: JSON.stringify(settings),
-    });
-  },
-
-  // 주문 가능 여부 체크 (부서별)
-  checkOrderAvailable: (departmentId) => fetchAPI(departmentId ? `/settings/order-available?departmentId=${departmentId}` : '/settings/order-available'),
 };
 
 // ==================== Twosome Menu API ====================
 export const twosomeMenuAPI = {
   // 전체 메뉴 조회 (중분류별 그룹화, 매장 메뉴 기준)
-  getAll: () => fetchAPI('/twosome-menus'),};
+  getAll: (options = {}) => fetchAPI('/twosome-menus', options),
+};
 
 // ==================== Twosome Store Integration API (PoC) ====================
 const repTokenHeaderIfAny = () => {
@@ -173,27 +148,32 @@ export const twosomeStoreAPI = {
   // 캡차 발급
   requestCaptcha: () => fetchAPI('/twosome/auth/captcha', {
     method: 'POST',
+    headers: adminTokenHeader(),
   }),
 
   // 로그인
   login: (loginData) => fetchAPI('/twosome/auth/login', {
     method: 'POST',
+    headers: adminTokenHeader(),
     body: JSON.stringify(loginData),
   }),
 
   // 로그아웃
   logout: () => fetchAPI('/twosome/auth/logout', {
     method: 'POST',
+    headers: adminTokenHeader(),
   }),
 
   // 자동 재로그인 (캡차 OCR + 관리자 자격증명)
   autoLogin: () => fetchAPI('/twosome/auth/auto-login', {
     method: 'POST',
+    headers: adminTokenHeader(),
   }),
 
   // 매장 메뉴로 메뉴 DB 새로고침
   refreshMenu: () => fetchAPI('/twosome/menu/refresh', {
     method: 'POST',
+    headers: adminTokenHeader(),
   }),
 
   // 대표별 장바구니의 퍼스널 옵션(커스텀) 명세 조회 (읽기 전용)
@@ -203,7 +183,7 @@ export const twosomeStoreAPI = {
     body: JSON.stringify({ cartNo, cartDtlNo, targetRepMemberId }),
   }),
 
-  // 메뉴 옵션 그룹 조회 (상세 페이지 파싱 + 캐시, 관리자/대표 세션 필요)
+  // 메뉴 옵션 그룹 조회 (저장된 옵션은 세션 없이, 없으면 관리자나 대표 세션으로 상세 페이지를 읽음)
   getMenuOptions: (menuCd, midCd) => fetchAPI(`/twosome/menus/${menuCd}/options${midCd ? `?midCd=${encodeURIComponent(midCd)}` : ''}`, {
     headers: repTokenHeaderIfAny(),
   }),
@@ -374,10 +354,10 @@ export const repAPI = {
     headers: repTokenHeader(),
   }),
 
-  repAdjustCartItemQty: (cartNo, cartDtlNo, qty, cstmInfo, targetRepMemberId) => fetchAPI(`/rep/twosome/cart/items/${cartNo}/qty?${repTargetQuery(targetRepMemberId)}`, {
+  repAdjustCartItemQty: (cartNo, cartDtlNo, qty, cstmInfo, expectedQty, targetRepMemberId) => fetchAPI(`/rep/twosome/cart/items/${cartNo}/qty?${repTargetQuery(targetRepMemberId)}`, {
     method: 'PUT',
     headers: repTokenHeader(),
-    body: JSON.stringify({ cartDtlNo, qty, cstmInfo }),
+    body: JSON.stringify({ cartDtlNo, qty, cstmInfo, expectedQty }),
   }),
 
   repClearCart: (targetRepMemberId) => fetchAPI(`/rep/twosome/cart/clear?${repTargetQuery(targetRepMemberId)}`, {

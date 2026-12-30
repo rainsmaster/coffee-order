@@ -46,30 +46,8 @@ public class TwosomeMenuService {
         return twosomeMenuRepository.findByGrtNmAndDelYnOrderByMidNmAscSortOrdAsc(grtNm, "N");
     }
 
-    // 저장 (생성 & 수정)
-    @Transactional
-    public TwosomeMenu save(TwosomeMenu menu) {
-        return twosomeMenuRepository.save(menu);
-    }
-
-    // 일괄 저장
-    @Transactional
-    public List<TwosomeMenu> saveAll(List<TwosomeMenu> menus) {
-        return twosomeMenuRepository.saveAll(menus);
-    }
-
     // 메뉴코드 존재 여부 확인
     public boolean existsByMenuCd(String menuCd) {
         return twosomeMenuRepository.existsByMenuCd(menuCd);
-    }
-
-    // 소프트 삭제
-    @Transactional
-    public void softDelete(Long id) {
-        Optional<TwosomeMenu> menu = twosomeMenuRepository.findById(id);
-        menu.ifPresent(m -> {
-            m.setDelYn("Y");
-            twosomeMenuRepository.save(m);
-        });
     }
 }

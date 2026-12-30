@@ -218,8 +218,7 @@ public class TwosomeStoreApiClient {
 
     /**
      * 장바구니 항목 삭제 (cartNo + cartDtlNo 단위).
-     * 삭제 응답 형식은 미실측이므로 resultCd("0000") / rst("S")를 병행 판별하고,
-     * 둘 다 없으면 HTTP 200(정상 JSON 응답)을 성공으로 본다.
+     * resultCd 나 rst 로 판별하고, 둘 다 없으면 지워졌는지 알 수 없으므로 실패로 본다.
      *
      * @return 성공 여부
      */
@@ -239,13 +238,11 @@ public class TwosomeStoreApiClient {
         JsonNode body = readTree(response.body(), "delete cart item");
         String resultCd = text(body, "resultCd");
         String rst = text(body, "rst");
-        if (resultCd != null) {
-            return "00".equals(resultCd) || "0000".equals(resultCd);
+        boolean deleted = resultCd != null ? "00".equals(resultCd) || "0000".equals(resultCd) : "S".equals(rst);
+        if (!deleted) {
+            log.warn("Cart item delete not confirmed (cartNo={}, resultCd={}, rst={})", cartNo, resultCd, rst);
         }
-        if (rst != null) {
-            return "S".equals(rst);
-        }
-        return true;
+        return deleted;
     }
 
     /**
@@ -469,8 +466,11 @@ public class TwosomeStoreApiClient {
 
         context.storeCookies(response);
 
-        if (response.statusCode() == 401) {
-            throw new TwosomeStoreSessionExpiredException("투썸 세션이 만료되었습니다. (401)");
+        // 만료되면 로그인 화면으로 이동해 200 을 줄 수 있어 최종 주소도 확인한다
+        String loginPath = URI.create(LOGIN_PAGE_URL).getPath();
+        if (response.statusCode() == 401 || (loginPath.equals(response.uri().getPath())
+                && !loginPath.equals(request.uri().getPath()))) {
+            throw new TwosomeStoreSessionExpiredException("투썸 세션이 만료되었습니다. 다시 로그인해주세요.");
         }
         if (response.statusCode() != 200) {
             throw new TwosomeStoreException(

@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Button } from '@astryxdesign/core/Button';
+import { TextInput } from '@astryxdesign/core/TextInput';
 import { suggestionAPI, releaseNoteAPI, adminAPI } from '../services/api';
 import Modal from '../components/Modal';
 import AlertModal from '../components/AlertModal';
@@ -50,6 +51,7 @@ function SuggestionPage({ releaseNoteId, onReleaseNoteClosed }) {
   const [pendingAction, setPendingAction] = useState(null);
 
   const [loading, setLoading] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false); // 저장 중에 다시 눌러 두 건이 등록되지 않게 한다
   const [releaseNotes, setReleaseNotes] = useState([]);
   const [releaseListLoading, setReleaseListLoading] = useState(false);
   const [selectedReleaseNote, setSelectedReleaseNote] = useState(null);
@@ -74,18 +76,24 @@ function SuggestionPage({ releaseNoteId, onReleaseNoteClosed }) {
     }
   }, []);
 
+  const releaseFetchRef = useRef(0);
   const fetchReleaseNotes = useCallback(async () => {
+    // 먼저 시작한 조회가 늦게 끝나 방금 저장한 목록을 덮지 않게 마지막 조회만 반영한다
+    const fetchId = ++releaseFetchRef.current;
+    const applyNotes = (notes) => {
+      if (fetchId === releaseFetchRef.current) setReleaseNotes(notes);
+    };
     setReleaseListLoading(true);
     try {
       const publicNotes = await releaseNoteAPI.getPublished() || [];
       if (!adminToken) {
-        setReleaseNotes(publicNotes);
+        applyNotes(publicNotes);
         return;
       }
       try {
-        setReleaseNotes(await adminAPI.getReleaseNotes() || []);
+        applyNotes(await adminAPI.getReleaseNotes() || []);
       } catch (error) {
-        setReleaseNotes(publicNotes);
+        applyNotes(publicNotes);
         if (error.message?.startsWith('ADMIN')) {
           localStorage.removeItem('adminToken');
           setAdminToken(null);
@@ -94,7 +102,7 @@ function SuggestionPage({ releaseNoteId, onReleaseNoteClosed }) {
         }
       }
     } catch (error) {
-      setReleaseNotes([]);
+      applyNotes([]);
       setAlertModal({ show: true, message: '업데이트 목록을 불러오지 못했습니다.' });
     } finally {
       setReleaseListLoading(false);
@@ -200,6 +208,7 @@ function SuggestionPage({ releaseNoteId, onReleaseNoteClosed }) {
       return;
     }
 
+    setIsSubmitting(true);
     try {
       if (isEditing && selectedSuggestion) {
         await suggestionAPI.update(selectedSuggestion.id, formData);
@@ -213,6 +222,8 @@ function SuggestionPage({ releaseNoteId, onReleaseNoteClosed }) {
       fetchSuggestions(currentPage);
     } catch (error) {
       setAlertModal({ show: true, message: error.message || '처리에 실패했습니다.' });
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -261,7 +272,7 @@ function SuggestionPage({ releaseNoteId, onReleaseNoteClosed }) {
         setAlertModal({ show: true, message: '삭제되었습니다.' });
         setShowPasswordModal(false);
         setShowDetailModal(false);
-        fetchSuggestions(currentPage);
+        fetchSuggestions(suggestions.length === 1 ? Math.max(0, currentPage - 1) : currentPage);
       } else if (pendingAction?.type === 'deleteComment') {
         await suggestionAPI.deleteComment(pendingAction.commentId, passwordInput);
         setAlertModal({ show: true, message: '댓글이 삭제되었습니다.' });
@@ -281,10 +292,10 @@ function SuggestionPage({ releaseNoteId, onReleaseNoteClosed }) {
           setShowPasswordModal(false);
         }
       }
+      setPendingAction(null);
     } catch (error) {
       setAlertModal({ show: true, message: error.message || '비밀번호가 일치하지 않습니다.' });
     }
-    setPendingAction(null);
   };
 
   // 고정/해제
@@ -328,6 +339,7 @@ function SuggestionPage({ releaseNoteId, onReleaseNoteClosed }) {
       return;
     }
 
+    setIsSubmitting(true);
     try {
       if (editingCommentId) {
         await suggestionAPI.updateComment(editingCommentId, commentFormData);
@@ -343,6 +355,8 @@ function SuggestionPage({ releaseNoteId, onReleaseNoteClosed }) {
       fetchSuggestions(currentPage);
     } catch (error) {
       setAlertModal({ show: true, message: error.message || '처리에 실패했습니다.' });
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -620,7 +634,7 @@ function SuggestionPage({ releaseNoteId, onReleaseNoteClosed }) {
               setShowWriteModal(false);
               resetForm();
             }}>취소</button>
-            <button className="submit-btn" onClick={handleSubmit}>
+            <button className="submit-btn" onClick={handleSubmit} disabled={isSubmitting}>
               {isEditing ? '수정' : '등록'}
             </button>
           </div>
@@ -685,12 +699,19 @@ function SuggestionPage({ releaseNoteId, onReleaseNoteClosed }) {
                           maxLength={500}
                           rows={3}
                         />
+                        <TextInput
+                          label="현재 비밀번호"
+                          type="password"
+                          value={commentFormData.password}
+                          onChange={(password) => setCommentFormData({ ...commentFormData, password })}
+                          width="100%"
+                        />
                         <div className="comment-edit-actions">
                           <button onClick={() => {
                             setEditingCommentId(null);
                             setCommentFormData({ content: '', author: '', password: '' });
                           }}>취소</button>
-                          <button onClick={handleCommentSubmit}>수정</button>
+                          <button onClick={handleCommentSubmit} disabled={isSubmitting}>수정</button>
                         </div>
                       </div>
                     ) : (
@@ -734,7 +755,7 @@ function SuggestionPage({ releaseNoteId, onReleaseNoteClosed }) {
                       onChange={(e) => setCommentFormData({ ...commentFormData, password: e.target.value })}
                       placeholder="비밀번호 (4자 이상)"
                     />
-                    <button onClick={handleCommentSubmit}>등록</button>
+                    <button onClick={handleCommentSubmit} disabled={isSubmitting}>등록</button>
                   </div>
                 </div>
               )}

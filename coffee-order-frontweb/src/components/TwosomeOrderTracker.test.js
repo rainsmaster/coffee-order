@@ -117,6 +117,16 @@ test('수령완료와 취소완료만 있으면 자동 갱신을 멈춘다', asy
   expect(repAPI.refreshTwosomeOrders).toHaveBeenCalledTimes(1);
 });
 
+test('투썸 조회 기간이 지난 주문만 있으면 자동 갱신을 멈춘다', async () => {
+  repAPI.refreshTwosomeOrders.mockResolvedValue(view({
+    status: 'UPDATED', observation: null, orders: [order({ displayStatus: '확인 불가' })],
+  }));
+  render(<TwosomeOrderTracker selectedRep={selectedRep} onNeedLogin={jest.fn()} />);
+
+  expect(await screen.findByText('확인 불가')).toBeInTheDocument();
+  expect(screen.getByText('진행 중인 주문이 없어 자동 확인 대기', { exact: false })).toBeInTheDocument();
+});
+
 test('PIN 로그인이 없으면 외부 주문을 조회하지 않고 로그인으로 안내한다', async () => {
   localStorage.clear();
   render(<TwosomeOrderTracker selectedRep={selectedRep} onNeedLogin={jest.fn()} />);
@@ -151,6 +161,54 @@ test('확인 불가 상태에서는 3초 대신 30초 후에 다시 확인한다
   expect(repAPI.refreshTwosomeOrders).toHaveBeenCalledTimes(2);
 });
 
+test('첫 조회에 실패해도 30초 뒤에 다시 확인한다', async () => {
+  jest.useFakeTimers();
+  repAPI.refreshTwosomeOrders.mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValue(view());
+  render(<TwosomeOrderTracker selectedRep={selectedRep} onNeedLogin={jest.fn()} />);
+  expect(await screen.findByText(/네트워크 오류로 확인하지 못했습니다/)).toBeInTheDocument();
+
+  await act(async () => {
+    jest.advanceTimersByTime(30000);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(screen.getByText('907')).toBeInTheDocument();
+  expect(repAPI.refreshTwosomeOrders).toHaveBeenCalledTimes(2);
+});
+
+test('끝난 주문만 있을 때 확인에 실패해도 안내한 대로 30초 뒤에 다시 확인한다', async () => {
+  jest.useFakeTimers();
+  const finished = view({ status: 'UPDATED', observation: null, orders: [order({ statusCode: '60', displayStatus: '수령완료' })] });
+  repAPI.refreshTwosomeOrders.mockResolvedValueOnce(finished)
+    .mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValue(finished);
+  render(<TwosomeOrderTracker selectedRep={selectedRep} onNeedLogin={jest.fn()} />);
+  await screen.findByText('907');
+  fireEvent.click(screen.getByRole('button', { name: '지금 확인' }));
+  expect(await screen.findByText(/30초 후 다시 시도합니다/)).toBeInTheDocument();
+
+  await act(async () => {
+    jest.advanceTimersByTime(30000);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(repAPI.refreshTwosomeOrders).toHaveBeenCalledTimes(3);
+  expect(screen.queryByText(/30초 후 다시 시도합니다/)).not.toBeInTheDocument();
+});
+
+test('대표가 로그인하면 화면을 새로 열지 않아도 본인 주문을 보여준다', async () => {
+  localStorage.clear();
+  repAPI.refreshTwosomeOrders.mockResolvedValue(view());
+  const { rerender } = render(<TwosomeOrderTracker selectedRep={selectedRep} onNeedLogin={jest.fn()} refreshNonce={0} />);
+  expect(await screen.findByText('홍길동 대표의 주문은 본인만 조회할 수 있습니다.')).toBeInTheDocument();
+
+  localStorage.setItem('repToken', 'pin-token');
+  rerender(<TwosomeOrderTracker selectedRep={selectedRep} onNeedLogin={jest.fn()} refreshNonce={1} />);
+
+  expect(await screen.findByText('907')).toBeInTheDocument();
+});
+
 test('외부 담기 신호가 오면 자동 갱신 대기 중에도 즉시 관찰 상태를 조회한다', async () => {
   repAPI.refreshTwosomeOrders.mockResolvedValue(view({ observation: null, orders: [] }));
   const { rerender } = render(<TwosomeOrderTracker selectedRep={selectedRep} onNeedLogin={jest.fn()} refreshNonce={0} />);
@@ -164,6 +222,57 @@ test('외부 담기 신호가 오면 자동 갱신 대기 중에도 즉시 관�
   });
 
   expect(repAPI.refreshTwosomeOrders).toHaveBeenCalledTimes(2);
+});
+
+test('다른 사람이 새로 담으면 자동 확인 대기 중에도 결제를 이어서 확인한다', async () => {
+  jest.useFakeTimers();
+  repAPI.refreshTwosomeOrders.mockResolvedValueOnce(view({ status: 'IDLE', observation: null, orders: [] }))
+    .mockResolvedValue(view({ orders: [] }));
+  const { rerender } = render(<TwosomeOrderTracker selectedRep={selectedRep} onNeedLogin={jest.fn()} />);
+  expect(await screen.findByText('진행 중인 주문이 없어 자동 확인 대기', { exact: false })).toBeInTheDocument();
+
+  rerender(<TwosomeOrderTracker selectedRep={selectedRep} onNeedLogin={jest.fn()} lastReflectedAt="2026-11-12T09:40:00" />);
+
+  expect(await screen.findByText('3초마다 자동 확인', { exact: false })).toBeInTheDocument();
+  expect(repAPI.refreshTwosomeOrders).toHaveBeenCalledTimes(2);
+});
+
+test('주문을 취소해 마지막 담긴 시각이 되돌아가면 다시 확인하지 않고 만료 안내를 남긴다', async () => {
+  const empty = { observation: null, orders: [] };
+  repAPI.refreshTwosomeOrders.mockResolvedValueOnce(view({ ...empty, status: 'EXPIRED', message: '오래된 결제 관찰을 종료했습니다.' }))
+    .mockResolvedValue(view({ ...empty, status: 'IDLE' }));
+  const tracker = (lastReflectedAt) => (
+    <TwosomeOrderTracker selectedRep={selectedRep} onNeedLogin={jest.fn()} lastReflectedAt={lastReflectedAt} />
+  );
+  const { rerender } = render(tracker('2026-11-12T09:40:00'));
+  expect(await screen.findByText('결제 관찰 종료')).toBeInTheDocument();
+
+  rerender(tracker('2026-11-12T09:30:00'));
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(repAPI.refreshTwosomeOrders).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('button', { name: '현재 장바구니로 다시 관찰' })).toBeInTheDocument();
+});
+
+test('담는 중이라 건너뛴 확인은 3초 뒤에 이어서 하고 할 일이 없으면 멈춘다', async () => {
+  jest.useFakeTimers();
+  const idle = view({ status: 'IDLE', observation: null, orders: [] });
+  repAPI.refreshTwosomeOrders.mockResolvedValueOnce({ ...idle, status: 'LOCK_BUSY', refreshSkipped: true }).mockResolvedValue(idle);
+  render(<TwosomeOrderTracker selectedRep={selectedRep} onNeedLogin={jest.fn()} />);
+  expect(await screen.findByText('3초마다 자동 확인', { exact: false })).toBeInTheDocument();
+
+  for (const seconds of [3, 15]) {
+    await act(async () => {
+      jest.advanceTimersByTime(seconds * 1000);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(repAPI.refreshTwosomeOrders).toHaveBeenCalledTimes(2);
+  }
+  expect(screen.getByText('진행 중인 주문이 없어 자동 확인 대기', { exact: false })).toBeInTheDocument();
 });
 
 test('수령완료 후 영수증 승인 대기는 60초 간격으로 확인한다', async () => {

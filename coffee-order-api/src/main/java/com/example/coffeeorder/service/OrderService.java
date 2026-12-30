@@ -1,13 +1,11 @@
 package com.example.coffeeorder.service;
 
-import com.example.coffeeorder.dto.MenuSummaryDto;
 import com.example.coffeeorder.dto.OrderCreateDto;
 import com.example.coffeeorder.dto.OrderResponseDto;
 import com.example.coffeeorder.entity.Department;
 import com.example.coffeeorder.entity.Order;
 import com.example.coffeeorder.entity.Team;
 import com.example.coffeeorder.entity.TwosomeMenu;
-import com.example.coffeeorder.mapper.OrderMapper;
 import com.example.coffeeorder.repository.DepartmentRepository;
 import com.example.coffeeorder.repository.OrderRepository;
 import com.example.coffeeorder.repository.TeamRepository;
@@ -19,8 +17,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
-import java.util.*;
-import java.util.stream.Collectors;
+import java.util.List;
+import java.util.Optional;
 
 @Service
 @RequiredArgsConstructor
@@ -31,7 +29,6 @@ public class OrderService {
     private final TeamRepository teamRepository;
     private final TwosomeMenuRepository twosomeMenuRepository;
     private final DepartmentRepository departmentRepository;
-    private final OrderMapper orderMapper;
 
     // 한국 시간 기준 ZoneId
     private static final ZoneId KOREA_ZONE = ZoneId.of("Asia/Seoul");
@@ -62,18 +59,13 @@ public class OrderService {
         return orderRepository.findById(id);
     }
 
-    // 주문 생성
-    @Transactional
-    public Order createOrder(Order order) throws Exception {
-        return orderRepository.save(order);
-    }
-
     // 주문 생성 (DTO 사용)
     @Transactional
-    public Long createOrderFromDto(OrderCreateDto dto) throws Exception {
+    public Long createOrderFromDto(OrderCreateDto dto) {
         // Team 조회
         Team team = teamRepository.findById(dto.getTeamId())
-                .orElseThrow(() -> new Exception("팀원을 찾을 수 없습니다."));
+                .filter(found -> "N".equals(found.getDelYn()))
+                .orElseThrow(() -> new IllegalArgumentException("팀원을 찾을 수 없습니다. 새로고침한 뒤 다시 선택해주세요."));
 
         // Order 날짜 설정 - 한국 시간 기준
         LocalDate orderDate = dto.getOrderDate() != null ? dto.getOrderDate() : LocalDate.now(KOREA_ZONE);
@@ -87,23 +79,19 @@ public class OrderService {
         order.setVariantOpts(dto.getVariantOpts());
         order.setCstmInfo(dto.getCstmInfo());
 
-        // 부서 설정 (팀의 부서를 따라가거나 직접 지정)
-        if (dto.getDepartmentId() != null) {
-            Department department = departmentRepository.findById(dto.getDepartmentId())
-                    .orElseThrow(() -> new Exception("부서를 찾을 수 없습니다."));
-            order.setDepartment(department);
-        } else if (team.getDepartment() != null) {
-            order.setDepartment(team.getDepartment());
+        // 부서는 팀원의 부서를 따르고, 팀원에게 부서가 없을 때만 요청한 부서를 쓴다
+        Department department = team.getDepartment();
+        if (department == null && dto.getDepartmentId() != null) {
+            department = departmentRepository.findById(dto.getDepartmentId())
+                    .orElseThrow(() -> new IllegalArgumentException("부서를 찾을 수 없습니다."));
         }
+        if (department != null && !"N".equals(department.getDelYn())) {
+            throw new IllegalArgumentException("삭제된 부서입니다. 새로고침한 뒤 부서를 다시 선택해주세요.");
+        }
+        order.setDepartment(department);
 
-        // 메뉴 타입에 따라 처리
         // 주문 생성은 항상 투썸 메뉴 기준 (CUSTOM 모드는 제거됨)
-        if (dto.getTwosomeMenuId() == null) {
-            throw new Exception("투썸 메뉴를 선택해주세요.");
-        }
-        TwosomeMenu twosomeMenu = twosomeMenuRepository.findById(dto.getTwosomeMenuId())
-                .orElseThrow(() -> new Exception("투썸 메뉴를 찾을 수 없습니다."));
-        order.setTwosomeMenu(twosomeMenu);
+        order.setTwosomeMenu(requireSellingMenu(dto.getTwosomeMenuId()));
         order.setMenuType("TWOSOME");
 
         Order savedOrder = orderRepository.save(order);
@@ -118,32 +106,56 @@ public class OrderService {
         return OrderResponseDto.from(order);
     }
 
-    // 주문 수정
+    /**
+     * 주문 수정. 저장하면 반영 기록이 지워지므로 장바구니에서 뺄 바꾸기 전 주문을 돌려준다.
+     *
+     * @return 바꾸기 전 주문. 주문이 없으면 null
+     * @throws IllegalStateException 이미 취소된 주문
+     * @throws IllegalArgumentException 메뉴를 고르지 않았거나 판매하지 않는 메뉴
+     */
     @Transactional
-    public Order updateOrder(Long id, Order updatedOrder) {
-        Optional<Order> existingOrder = orderRepository.findById(id);
-        if (existingOrder.isPresent()) {
-            Order order = existingOrder.get();
-
-            // 메뉴 타입 업데이트 (레거시 구분용, 신규 주문은 항상 TWOSOME)
-            if (updatedOrder.getMenuType() != null) {
-                order.setMenuType(updatedOrder.getMenuType());
-            }
-
-            // 주문 수정은 항상 투썸 메뉴 기준 (CUSTOM 모드는 제거됨)
-            order.setTwosomeMenu(updatedOrder.getTwosomeMenu());
-            order.setPersonalOption(updatedOrder.getPersonalOption());
-
-            // 변형 정보 갱신 (메뉴 변경 시 장바구니에 담긴 것과 달라지므로 반영 마커 초기화)
-            order.setVariantMenuCd(updatedOrder.getVariantMenuCd());
-            order.setVariantOpts(updatedOrder.getVariantOpts());
-            order.setCstmInfo(updatedOrder.getCstmInfo());
-            order.setCartReflectedAt(null);
-            order.setCartReflectedBy(null);
-
-            return orderRepository.save(order);
+    public OrderResponseDto updateOrder(Long id, Order updatedOrder) {
+        Order order = orderRepository.findForUpdate(id).orElse(null);
+        if (order == null) {
+            return null;
         }
-        return null;
+        if (!"N".equals(order.getDelYn())) {
+            throw new IllegalStateException("이미 취소된 주문입니다.");
+        }
+        OrderResponseDto previous = OrderResponseDto.from(order);
+
+        // 메뉴 타입 업데이트 (레거시 구분용, 신규 주문은 항상 TWOSOME)
+        if (updatedOrder.getMenuType() != null) {
+            order.setMenuType(updatedOrder.getMenuType());
+        }
+
+        // 주문 수정은 항상 투썸 메뉴 기준 (CUSTOM 모드는 제거됨)
+        order.setTwosomeMenu(requireSellingMenu(
+                updatedOrder.getTwosomeMenu() != null ? updatedOrder.getTwosomeMenu().getId() : null));
+        order.setPersonalOption(updatedOrder.getPersonalOption());
+
+        // 변형 정보 갱신. 담거나 결제한 음료와 달라지므로 반영 기록과 결제 연결을 지운다
+        order.setVariantMenuCd(updatedOrder.getVariantMenuCd());
+        order.setVariantOpts(updatedOrder.getVariantOpts());
+        order.setCstmInfo(updatedOrder.getCstmInfo());
+        order.setCartReflectedAt(null);
+        order.setCartReflectedBy(null);
+        order.setExternalOrderId(null);
+        order.setExternalOrderNo(null);
+        order.setExternalOrderStatus(null);
+        order.setExternalOrderLinkedAt(null);
+
+        orderRepository.save(order);
+        return previous;
+    }
+
+    private TwosomeMenu requireSellingMenu(Long menuId) {
+        if (menuId == null) {
+            throw new IllegalArgumentException("투썸 메뉴를 선택해주세요.");
+        }
+        return twosomeMenuRepository.findById(menuId)
+                .filter(menu -> "N".equals(menu.getDelYn()))
+                .orElseThrow(() -> new IllegalArgumentException("지금 판매하지 않는 메뉴입니다. 다른 메뉴를 선택해주세요."));
     }
 
     /**
@@ -156,50 +168,24 @@ public class OrderService {
         if (orderIds == null || orderIds.isEmpty()) {
             return 0;
         }
-        int updated = 0;
-        LocalDateTime now = LocalDateTime.now();
-        for (Order order : orderRepository.findAllById(orderIds)) {
-            if ("N".equals(order.getDelYn())) {
-                order.setCartReflectedAt(now);
-                order.setCartReflectedBy(repMemberId);
-                orderRepository.save(order);
-                updated++;
-            }
-        }
-        return updated;
+        return orderRepository.markReflected(orderIds, repMemberId, LocalDateTime.now());
     }
 
-    // 소프트 삭제
+    /**
+     * 소프트 삭제.
+     *
+     * @return 취소하기 전 주문. 주문이 없거나 이미 취소됐으면 null
+     */
     @Transactional
-    public void softDelete(Long id) {
-        Optional<Order> order = orderRepository.findById(id);
-        order.ifPresent(o -> {
-            o.setDelYn("Y");
-            orderRepository.save(o);
-        });
-    }
-
-    // 날짜별 메뉴 집계 (MyBatis 사용)
-    public Map<String, Object> getMenuSummaryByDate(LocalDate date) {
-        List<MenuSummaryDto> results = orderMapper.findMenuSummaryByDate(date);
-
-        Map<String, Object> summary = new LinkedHashMap<>();
-
-        for (MenuSummaryDto dto : results) {
-            String key = dto.getMenuName();
-            if (dto.getPersonalOption() != null && !dto.getPersonalOption().isEmpty()) {
-                key += " (옵션: " + dto.getPersonalOption() + ")";
-            }
-
-            summary.put(key, Map.of(
-                "menuName", dto.getMenuName(),
-                "category", dto.getCategory(),
-                "personalOption", dto.getPersonalOption() != null ? dto.getPersonalOption() : "",
-                "count", dto.getCount()
-            ));
+    public OrderResponseDto softDelete(Long id) {
+        Order order = orderRepository.findForUpdate(id).orElse(null);
+        if (order == null || !"N".equals(order.getDelYn())) {
+            return null;
         }
-
-        return summary;
+        OrderResponseDto previous = OrderResponseDto.from(order);
+        order.setDelYn("Y");
+        orderRepository.save(order);
+        return previous;
     }
 
     // 특정 팀원의 오늘 주문 조회

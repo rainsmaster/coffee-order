@@ -6,6 +6,7 @@ import com.example.coffeeorder.exception.TwosomeStoreSessionExpiredException;
 import com.example.coffeeorder.service.TwosomeAutoReloginService;
 import com.example.coffeeorder.service.TwosomeHealthEventType;
 import com.example.coffeeorder.service.TwosomeHealthService;
+import com.example.coffeeorder.service.TwosomePaymentObservationService;
 import com.example.coffeeorder.service.TwosomeStoreIntegrationService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -22,6 +23,7 @@ public class TwosomeSessionKeepAliveScheduler {
     private final TwosomeStoreIntegrationService integrationService;
     private final TwosomeAutoReloginService autoReloginService;
     private final TwosomeHealthService healthService;
+    private final TwosomePaymentObservationService paymentObservationService;
 
     @Scheduled(fixedDelayString = "${twosome.keepalive.interval:600000}",
             initialDelayString = "${twosome.keepalive.interval:600000}")
@@ -65,6 +67,8 @@ public class TwosomeSessionKeepAliveScheduler {
             try {
                 if (integrationService.keepAliveRepSession(memberId)) {
                     touched++;
+                    // 대표가 화면을 열어 두지 않아도 결제를 연결한다. 확인할 주문이 없으면 투썸을 부르지 않는다
+                    paymentObservationService.refresh(memberId);
                 }
             } catch (TwosomeStoreSessionExpiredException e) {
                 healthService.record(TwosomeHealthEventType.KEEPALIVE_FAIL, false,

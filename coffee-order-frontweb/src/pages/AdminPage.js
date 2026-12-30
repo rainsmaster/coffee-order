@@ -27,7 +27,7 @@ const AdminPage = ({ embedded = false }) => {
       setIsLoading(true);
       setReps(await adminAPI.getReps() || []);
     } catch (err) {
-      showAlert(err.message || '팀 대표 목록을 불러오지 못했습니다.');
+      showAlert(err.detail || err.message || '팀 대표 목록을 불러오지 못했습니다.');
     } finally {
       setIsLoading(false);
     }
@@ -76,19 +76,19 @@ const AdminPage = ({ embedded = false }) => {
       await loadReps();
       showAlert('팀 대표 정보를 저장했습니다.');
     } catch (err) {
-      showAlert(err.message || '저장에 실패했습니다.');
+      showAlert(err.detail || err.message || '저장에 실패했습니다.');
     }
   };
 
   const handleDelete = (rep) => {
-    showConfirm(`'${rep.name}' 대표를 삭제하시겠습니까? PIN과 연동 세션도 관리 대상에서 제외됩니다.`, async () => {
+    showConfirm(`'${rep.name}' 대표를 삭제하시겠습니까? 저장된 투썸 계정과 연동도 함께 지워집니다.`, async () => {
       try {
         await adminAPI.deleteRep(rep.id);
         if (editingRep?.id === rep.id) resetForm();
         await loadReps();
         showAlert('팀 대표가 삭제되었습니다.');
       } catch (err) {
-        showAlert(err.message || '삭제에 실패했습니다.');
+        showAlert(err.detail || err.message || '삭제에 실패했습니다.');
       }
     });
   };
@@ -104,7 +104,7 @@ const AdminPage = ({ embedded = false }) => {
         ...current,
         [rep.id]: {
           result: 'TEMPORARY_ERROR',
-          message: err.message || '일시적 오류로 확인하지 못했습니다. 기존 세션은 유지됩니다.',
+          message: err.detail || err.message || '일시적 오류로 확인하지 못했습니다. 기존 세션은 유지됩니다.',
         },
       }));
     } finally {
@@ -114,6 +114,10 @@ const AdminPage = ({ embedded = false }) => {
 
   const handleLoginSuccess = (rep) => {
     setLoginRep(null);
+    if (rep.twosomeStatus === 'ACTIVE') { // 로그아웃하려고 PIN 을 확인한 경우
+      handleTwosomeLogout(rep);
+      return;
+    }
     setVerificationResults((current) => ({
       ...current,
       [rep.id]: {
@@ -127,6 +131,11 @@ const AdminPage = ({ embedded = false }) => {
   const handleTwosomeLogout = async (rep) => {
     setLogoutRepIds((current) => ({ ...current, [rep.id]: true }));
     try {
+      const me = await repAPI.me();
+      if (me.id !== rep.id) {
+        setLoginRep(rep); // 로그아웃은 이 브라우저에 로그인한 대표에게만 적용되므로 그 대표의 PIN 부터 확인한다
+        return;
+      }
       await repAPI.twosomeLogout();
       setVerificationResults((current) => ({
         ...current,
@@ -134,16 +143,17 @@ const AdminPage = ({ embedded = false }) => {
       }));
       await loadReps();
     } catch (err) {
+      if (err.message === 'AUTH_FAILED') {
+        setLoginRep(rep);
+        return;
+      }
       setVerificationResults((current) => ({
         ...current,
         [rep.id]: {
           result: 'TEMPORARY_ERROR',
-          message: err.message || '로그아웃에 실패했습니다. 잠시 후 다시 시도해주세요.',
+          message: err.detail || err.message || '로그아웃에 실패했습니다. 잠시 후 다시 시도해주세요.',
         },
       }));
-      if (!localStorage.getItem('repToken') || err.message?.includes('로그인')) {
-        setLoginRep(rep);
-      }
     } finally {
       setLogoutRepIds((current) => ({ ...current, [rep.id]: false }));
     }

@@ -12,6 +12,7 @@ import com.example.coffeeorder.dto.TwosomeMenuResponse;
 import com.example.coffeeorder.dto.TwosomeVariantResolveResponse;
 import com.example.coffeeorder.entity.TwosomeMenu;
 import com.example.coffeeorder.exception.TwosomeStoreException;
+import com.example.coffeeorder.exception.TwosomeStoreSessionExpiredException;
 import com.example.coffeeorder.repository.OrderRepository;
 import com.example.coffeeorder.repository.TwosomeMenuRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -24,6 +25,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -98,7 +100,7 @@ class TwosomeStoreIntegrationServiceTest {
         when(apiClient.fetchStoreMenus(any(), eq("1102115"))).thenReturn(response);
 
         activateAdminSession();
-        int saved = service.refreshStoreMenus();
+        int saved = service.refreshStoreMenus(true);
 
         assertThat(saved).isEqualTo(1);
         assertThat(deleted.getDelYn()).isEqualTo("N");
@@ -133,7 +135,7 @@ class TwosomeStoreIntegrationServiceTest {
         when(apiClient.fetchStoreMenus(any(), eq("1102115"))).thenReturn(response);
 
         activateAdminSession();
-        service.refreshStoreMenus();
+        service.refreshStoreMenus(true);
 
         assertThat(discontinued.getDelYn()).isEqualTo("Y");
         verify(menuRepository).saveAll(org.mockito.ArgumentMatchers.argThat(menus -> {
@@ -142,6 +144,30 @@ class TwosomeStoreIntegrationServiceTest {
             }
             return false;
         }));
+    }
+
+    @Test
+    void scheduledRefreshStopsWhenMostMenusDisappear() {
+        TwosomeMenu kept = menu("10000001");
+        TwosomeMenu missing1 = menu("10000002");
+        TwosomeMenu missing2 = menu("10000003");
+        when(menuRepository.findAll()).thenReturn(List.of(kept, missing1, missing2));
+        when(menuRepository.findByDelYnOrderByMidNmAscSortOrdAsc("N")).thenReturn(List.of(kept, missing1, missing2));
+        TwosomeMenuResponse.TwosomeMenuItem item = new TwosomeMenuResponse.TwosomeMenuItem();
+        item.setMenuCd("10000001");
+        item.setMidCd(kept.getMidCd());
+        TwosomeMenuResponse response = new TwosomeMenuResponse();
+        response.setFetchResultListSet(List.of(item));
+        when(apiClient.fetchStoreMenus(any(), eq("1102115"))).thenReturn(response);
+        activateAdminSession();
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.refreshStoreMenus(false))
+                .isInstanceOf(com.example.coffeeorder.exception.TwosomeStoreException.class)
+                .hasMessageContaining("3건 중 2건");
+
+        assertThat(missing1.getDelYn()).isEqualTo("N");
+        verify(menuRepository, never()).saveAll(any());
+        verify(healthService).record(eq(TwosomeHealthEventType.MENU_SYNC_FAIL), eq(false), anyString());
     }
 
     @Test
@@ -172,7 +198,7 @@ class TwosomeStoreIntegrationServiceTest {
         when(apiClient.fetchStoreMenus(any(), eq("1102115"))).thenReturn(response);
 
         activateAdminSession();
-        int saved = service.refreshStoreMenus();
+        int saved = service.refreshStoreMenus(true);
 
         assertThat(saved).isEqualTo(2);
         assertThat(decaf.getMenuNm()).isEqualTo("디카페인 아메리칸노");
@@ -187,7 +213,7 @@ class TwosomeStoreIntegrationServiceTest {
     }
 
     @Test
-    void rejectsBaseMenuWhenOptionVariantIsMissing() {
+    void rejectsBaseMenuWhenOptionsAreMissing() {
         TwosomeMenu menu = menu("10100001");
         when(menuRepository.findByMenuCdAndMidCd("10100001", "17")).thenReturn(Optional.of(menu));
         when(optionService.getMenuOptions("rep:1", "10100001", "17")).thenReturn(cupOptions());
@@ -198,8 +224,68 @@ class TwosomeStoreIntegrationServiceTest {
 
         assertThat(response.getSuccess()).isZero();
         assertThat(response.getFailed()).isEqualTo(1);
-        assertThat(response.getResults().get(0).getMessage()).contains("변형 메뉴 코드");
+        assertThat(response.getResults().get(0).getMessage()).contains("옵션 정보가 없어");
         verify(apiClient, never()).addToCart(any(), anyString());
+    }
+
+    @Test
+    void resolvesTheVariantOfAnOrderSavedWhileNoRepWasConnected() throws Exception {
+        TwosomeMenu menu = menu("10100001");
+        menu.setId(5L);
+        when(menuRepository.findByMenuCdAndMidCd("10100001", "17")).thenReturn(Optional.of(menu));
+        when(optionService.getMenuOptions("rep:1", "10100001", "17")).thenReturn(cupOptions());
+        when(optionService.resolveVariant(eq("rep:1"), any())).thenReturn(
+                new TwosomeVariantResolveResponse("10101001", "Americano", 5200, "Americano"));
+        when(apiClient.fetchCartList(any(), eq("1102115"))).thenReturn(
+                objectMapper.readTree("{\"resultCd\":\"0000\",\"cartStoreMenuList\":[]}"));
+        when(apiClient.addToCart(any(), org.mockito.ArgumentMatchers.contains("\"MENU_CD\":\"10101001\""))).thenReturn(
+                new TwosomeStoreApiClient.CartAddResult(true, "0000", null));
+        when(orderRepository.findAddableCustom(101L, 5L, null, "051T", null, 1L)).thenReturn(Optional.of(""));
+        when(orderRepository.markReflected(eq(101L), eq(5L), eq(null), eq("051T"), eq(""), eq(null), eq("10101001"), eq(1L),
+                any())).thenReturn(1);
+        activateRepSession();
+
+        TwosomeCartItemRequest item = cartItem("10100001", List.of("051T"), null);
+        item.setOrderId(101L);
+        TwosomeCartAddResponse response = service.addItemsToCart("rep:1", new TwosomeCartAddRequest(1L, List.of(item)));
+
+        assertThat(response.getSuccess()).isEqualTo(1);
+        assertThat(response.getResults().get(0).getMessage()).isNull();
+    }
+
+    @Test
+    void rejectsOrdersThatWereAddedOrChangedAfterTheScreenLoadedThem() {
+        TwosomeMenu menu = menu("10401690");
+        menu.setId(5L);
+        when(menuRepository.findByMenuCdAndMidCd("10401690", "17")).thenReturn(Optional.of(menu));
+        when(orderRepository.findAddableCustom(101L, 5L, null, "", null, 1L)).thenReturn(Optional.empty());
+        when(orderRepository.findAddableCustom(102L, 5L, null, "", null, 1L))
+                .thenReturn(Optional.of("[{\"CSTM_ADD_CD\":\"1001\"}]"));
+        activateRepSession();
+        TwosomeCartItemRequest added = cartItem("10401690", null, null);
+        added.setOrderId(101L);
+        TwosomeCartItemRequest changed = cartItem("10401690", null, null);
+        changed.setOrderId(102L);
+
+        TwosomeCartAddResponse response = service.addItemsToCart(
+                "rep:1", new TwosomeCartAddRequest(1L, List.of(added, changed)));
+
+        assertThat(response.getResults()).hasSize(2)
+                .allSatisfy(result -> assertThat(result.getMessage()).contains("담지 않았습니다"));
+        verify(apiClient, never()).addToCart(any(), anyString());
+    }
+
+    @Test
+    void marksTheSessionExpiredWhenItEndedBeforeAdding() {
+        activateRepSession();
+        when(apiClient.setStoreInfo(any(), eq("1102115"), anyDouble(), anyDouble()))
+                .thenThrow(new TwosomeStoreSessionExpiredException("401"));
+
+        assertThatThrownBy(() -> service.addItemsToCart("rep:1", new TwosomeCartAddRequest(
+                1L, List.of(cartItem("10401690", null, null)))))
+                .isInstanceOf(TwosomeStoreSessionExpiredException.class);
+
+        assertThat(service.getSessionStatus("rep:1").getStatus()).isEqualTo("EXPIRED");
     }
 
     @Test
@@ -239,7 +325,7 @@ class TwosomeStoreIntegrationServiceTest {
                 new TwosomeStoreApiClient.CartAddResult(true, "0000", null));
         activateRepSession();
 
-        service.adjustCartItemQty("rep:1", "cart-1", new TwosomeCartQtyAdjustRequest("1", 1, null));
+        service.adjustCartItemQty("rep:1", "cart-1", new TwosomeCartQtyAdjustRequest("1", 1, null, null));
 
         verify(apiClient).addToCart(any(), org.mockito.ArgumentMatchers.argThat(json ->
                 json.contains("\"MENU_CD\":\"10101001\"") && json.contains("\"UP_MENU_CD\":\"10100001\"")
@@ -248,7 +334,7 @@ class TwosomeStoreIntegrationServiceTest {
     }
 
     @Test
-    void doesNotDeleteWhenTheLineCannotBeAddedAgain() throws Exception {
+    void doesNotDeleteWhenTheLineChangedOrCannotBeAddedAgain() throws Exception {
         when(apiClient.fetchCartList(any(), eq("1102115"))).thenReturn(
                 objectMapper.readTree("{\"resultCd\":\"0000\",\"cartStoreMenuList\":[]}"),
                 objectMapper.readTree("{\"resultCd\":\"0000\",\"cartStoreMenuList\":["
@@ -258,7 +344,8 @@ class TwosomeStoreIntegrationServiceTest {
                         + "{\"CART_NO\":\"cart-1\",\"CART_DTL_NO\":\"1\",\"MENU_CD\":\"10101001\","
                         + "\"UP_MENU_CD\":\"10100001\",\"MID_CD\":\"01\",\"ORD_CNT\":2,\"CSTM_CNT\":1}]}"));
         activateRepSession();
-        TwosomeCartQtyAdjustRequest request = new TwosomeCartQtyAdjustRequest("1", 1, null);
+        TwosomeCartQtyAdjustRequest request = new TwosomeCartQtyAdjustRequest("1", 1, null, null);
+        TwosomeCartQtyAdjustRequest staleRequest = new TwosomeCartQtyAdjustRequest("1", 2, null, 1);
 
         assertThatThrownBy(() -> service.adjustCartItemQty("rep:1", "cart-1", request))
                 .isInstanceOf(TwosomeStoreException.class).hasMessageContaining("찾지 못했습니다");
@@ -266,8 +353,70 @@ class TwosomeStoreIntegrationServiceTest {
                 .isInstanceOf(TwosomeStoreException.class).hasMessageContaining("판매불가");
         assertThatThrownBy(() -> service.adjustCartItemQty("rep:1", "cart-1", request))
                 .isInstanceOf(TwosomeStoreException.class).hasMessageContaining("퍼스널 옵션");
+        assertThatThrownBy(() -> service.adjustCartItemQty("rep:1", "cart-1", staleRequest))
+                .isInstanceOf(TwosomeStoreException.class).hasMessageContaining("수량이 2개로 바뀌어");
 
         verify(apiClient, never()).deleteCartItem(any(), anyString(), anyString());
+    }
+
+    @Test
+    void putsBackTheOriginalQuantityWhenTheNewOneIsRejected() throws Exception {
+        when(apiClient.fetchCartList(any(), eq("1102115"))).thenReturn(objectMapper.readTree(
+                "{\"resultCd\":\"0000\",\"cartStoreMenuList\":["
+                        + "{\"CART_NO\":\"cart-1\",\"CART_DTL_NO\":\"1\",\"MENU_CD\":\"10101001\","
+                        + "\"UP_MENU_CD\":\"10100001\",\"MID_CD\":\"01\",\"ORD_CNT\":3}]}"));
+        when(apiClient.deleteCartItem(any(), eq("cart-1"), eq("1"))).thenReturn(true);
+        when(apiClient.addToCart(any(), anyString())).thenReturn(
+                new TwosomeStoreApiClient.CartAddResult(false, "9999", "20개까지 담을 수 있습니다."),
+                new TwosomeStoreApiClient.CartAddResult(true, "0000", null));
+        activateRepSession();
+
+        assertThatThrownBy(() -> service.adjustCartItemQty(
+                "rep:1", "cart-1", new TwosomeCartQtyAdjustRequest("1", 21, null, 3)))
+                .isInstanceOf(TwosomeStoreException.class)
+                .hasMessage("수량을 바꾸지 못해 원래 3개로 되돌렸습니다. 20개까지 담을 수 있습니다.");
+        verify(apiClient).addToCart(any(), org.mockito.ArgumentMatchers.argThat(json ->
+                json != null && json.contains("\"ORD_CNT\":\"3\"")));
+    }
+
+    @Test
+    void keepsEarlierResultsAndReportsOrdersChangedWhileAdding() throws Exception {
+        TwosomeMenu menu = menu("10401690");
+        menu.setId(5L);
+        when(menuRepository.findByMenuCdAndMidCd("10401690", "17")).thenReturn(Optional.of(menu));
+        when(optionService.getMenuOptions("rep:1", "10401690", "17")).thenReturn(
+                new TwosomeMenuOptionsResponse("10401690", true, null, List.of()));
+        when(apiClient.fetchCartList(any(), eq("1102115"))).thenReturn(
+                objectMapper.readTree("{\"resultCd\":\"0000\",\"cartStoreMenuList\":[]}"));
+        when(apiClient.addToCart(any(), anyString())).thenReturn(
+                new TwosomeStoreApiClient.CartAddResult(true, "0000", null));
+        LocalDateTime seen = LocalDateTime.of(2026, 12, 30, 9, 0); // 한 번 더 담기: 화면에서 본 담김 시각
+        when(orderRepository.findAddableCustom(any(), eq(5L), any(), eq(""), eq(seen), eq(1L))).thenReturn(Optional.of(""));
+        when(orderRepository.findAddableCustom(eq(103L), eq(5L), any(), eq(""), eq(seen), eq(1L)))
+                .thenThrow(new org.springframework.dao.QueryTimeoutException("db"));
+        when(orderRepository.markReflected(any(), eq(5L), any(), eq(""), eq(""), eq(seen), any(), eq(1L), any()))
+                .thenAnswer(invocation -> invocation.getArgument(0).equals(101L) ? 1 : 0);
+        activateRepSession();
+
+        List<TwosomeCartItemRequest> items = new java.util.ArrayList<>();
+        for (long orderId = 101L; orderId <= 103L; orderId++) {
+            TwosomeCartItemRequest item = cartItem("10401690", null, null);
+            item.setOrderId(orderId);
+            item.setCartReflectedAt(seen);
+            items.add(item);
+        }
+        items.add(cartItem("10401690", null, "10999999"));
+        TwosomeCartItemRequest unknownMenu = cartItem("10999998", null, null);
+        unknownMenu.setOrderId(104L);
+        items.add(unknownMenu);
+        TwosomeCartAddResponse response = service.addItemsToCart("rep:1", new TwosomeCartAddRequest(1L, items));
+
+        assertThat(response.getResults()).extracting("success").containsExactly(true, false, false, false, false);
+        assertThat(response.getResults().get(1).getMessage()).contains("다른 대표가 먼저 담았습니다");
+        assertThat(response.getResults().get(2).getMessage()).contains("처리 중 오류가 났습니다");
+        assertThat(response.getResults().get(3).getMessage()).contains("맞지 않는 옵션 코드");
+        assertThat(response.getResults().get(4).getMessage()).contains("메뉴 정보를 찾을 수 없습니다");
+        verify(apiClient, org.mockito.Mockito.times(2)).addToCart(any(), anyString());
     }
 
     @Test
@@ -282,7 +431,7 @@ class TwosomeStoreIntegrationServiceTest {
         activateRepSession();
 
         assertThatThrownBy(() -> service.adjustCartItemQty(
-                "rep:1", "cart-1", new TwosomeCartQtyAdjustRequest("1", 2, null)))
+                "rep:1", "cart-1", new TwosomeCartQtyAdjustRequest("1", 2, null, null)))
                 .isInstanceOf(TwosomeStoreException.class)
                 .hasMessage("기존 3개를 지운 뒤 다시 담지 못했습니다. 담을 수 없습니다.");
     }
@@ -309,6 +458,25 @@ class TwosomeStoreIntegrationServiceTest {
         assertThat(response.getSuccess()).isEqualTo(1);
         assertThat(response.getFailed()).isZero();
         verify(apiClient, never()).deleteCartItem(any(), anyString(), anyString());
+    }
+
+    @Test
+    void reportsAddedItemWhosePriceCouldNotBeChecked() throws Exception {
+        when(menuRepository.findByMenuCdAndMidCd("10401690", "17")).thenReturn(Optional.of(menu("10401690")));
+        when(optionService.getMenuOptions("rep:1", "10401690", "17")).thenReturn(
+                new TwosomeMenuOptionsResponse("10401690", true, null, List.of()));
+        when(apiClient.fetchCartList(any(), eq("1102115")))
+                .thenReturn(objectMapper.readTree("{\"resultCd\":\"0000\",\"cartStoreMenuList\":[]}"))
+                .thenThrow(new TwosomeStoreException("투썸 응답 없음"));
+        when(apiClient.addToCart(any(), anyString())).thenReturn(
+                new TwosomeStoreApiClient.CartAddResult(true, "0000", null));
+        activateRepSession();
+
+        TwosomeCartAddResponse response = service.addItemsToCart("rep:1", new TwosomeCartAddRequest(
+                1L, List.of(cartItem("10401690", null, null))));
+
+        assertThat(response.getSuccess()).isEqualTo(1);
+        assertThat(response.getResults().get(0).getMessage()).contains("가격을 확인하지 못했습니다");
     }
 
     @Test
@@ -403,6 +571,11 @@ class TwosomeStoreIntegrationServiceTest {
                 .thenReturn("CJENM커머스부문점");
 
         service.restoreSessionFromRedis();
+        verify(apiClient, never()).setStoreInfo(any(), anyString(), anyDouble(), anyDouble()); // 기동 중에는 투썸을 기다리지 않는다
+        verify(healthService, never()).record(eq(TwosomeHealthEventType.SESSION_RESTORED), eq(true), anyString());
+        service.rebindRestoredSessions();
+        verify(healthService, org.mockito.Mockito.times(2))
+                .record(eq(TwosomeHealthEventType.SESSION_RESTORED), eq(true), anyString());
 
         assertThat(service.getSessionStatus().getStatus()).isEqualTo("ACTIVE");
         assertThat(service.getSessionStatus().getSource()).isEqualTo("RESTORED");
@@ -424,10 +597,23 @@ class TwosomeStoreIntegrationServiceTest {
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.keepAliveRepSession(1L))
                 .isInstanceOf(com.example.coffeeorder.exception.TwosomeStoreSessionExpiredException.class);
 
-        verify(sessionRedisStore).delete("rep:1");
-        verify(sessionRedisStore, never()).delete("rep:2");
+        // 기록이 남아 있어야 재시작한 뒤에도 자동 재로그인 대상이 된다
+        verify(sessionRedisStore, never()).delete(anyString());
         assertThat(service.getSessionStatus("rep:1").getStatus()).isEqualTo("EXPIRED");
         assertThat(service.getSessionStatus("rep:2").getStatus()).isEqualTo("ACTIVE");
+    }
+
+    @Test
+    void logoutDuringSaveDoesNotLeaveAStoredSession() {
+        activateRepSession();
+        org.mockito.Mockito.doAnswer(invocation -> {
+            service.logout("rep:1"); // 저장하는 사이 로그아웃
+            return null;
+        }).when(sessionRedisStore).save(eq("rep:1"), any(TwosomeSessionRedisStore.StoredSession.class));
+
+        service.keepAliveRepSession(1L);
+
+        verify(sessionRedisStore, org.mockito.Mockito.times(2)).delete("rep:1"); // 로그아웃 때와 저장 뒤
     }
 
     @Test
@@ -453,7 +639,7 @@ class TwosomeStoreIntegrationServiceTest {
         when(apiClient.fetchStoreMenus(any(), eq("1102115"))).thenReturn(response);
 
         activateAdminSession();
-        service.refreshStoreMenus();
+        service.refreshStoreMenus(true);
 
         assertThat(existing.getOptionData()).isEqualTo("cached-options");
         verify(optionService).clearCustomOptionsCache();
@@ -469,6 +655,69 @@ class TwosomeStoreIntegrationServiceTest {
 
         assertThat(service.prewarmMenuOptions(10)).isEqualTo(1);
         verify(optionService).getMenuOptions("active", "10100001", "17");
+    }
+
+    @Test
+    void refreshesEveryStoredOptionOnceFromMondayToFriday() throws Exception {
+        List<TwosomeMenu> menus = new java.util.ArrayList<>();
+        for (long id = 1; id <= 11; id++) {
+            TwosomeMenu menu = menu("M" + id);
+            menu.setId(id);
+            menu.setOptionData(id == 11 ? null : "{}"); // 저장된 옵션이 없는 메뉴는 미리 읽기가 맡는다
+            menus.add(menu);
+        }
+        when(menuRepository.findStoreMenus()).thenReturn(menus);
+        when(optionService.refreshMenuOptions("active", menus.get(0)))
+                .thenThrow(new TwosomeStoreException("일시 오류"));
+        when(optionService.refreshMenuOptions("active", menus.get(5))).thenReturn(true);
+        activateAdminSession();
+
+        assertThat(service.refreshMenuOptions(java.time.DayOfWeek.MONDAY)).isEqualTo(1);
+        verify(healthService).record(TwosomeHealthEventType.MENU_OPTION_SYNC_SUCCESS, true, "변경 1건, 읽지 못함 1건");
+        verify(optionService).refreshMenuOptions("active", menus.get(0));
+        verify(optionService).refreshMenuOptions("active", menus.get(5));
+        org.mockito.Mockito.verifyNoMoreInteractions(optionService);
+
+        for (int day = 2; day <= 5; day++) {
+            service.refreshMenuOptions(java.time.DayOfWeek.of(day));
+        }
+        for (TwosomeMenu menu : menus.subList(0, 10)) {
+            verify(optionService).refreshMenuOptions("active", menu);
+        }
+        verify(optionService, never()).refreshMenuOptions("active", menus.get(10));
+    }
+
+    @Test
+    void stopsReadingOptionsAfterThreeFailuresInARow() throws Exception {
+        List<TwosomeMenu> menus = new java.util.ArrayList<>();
+        for (long id = 1; id <= 26; id += 5) { // 월요일에 읽는 메뉴 6개
+            TwosomeMenu menu = menu("M" + id);
+            menu.setId(id);
+            menu.setOptionData("{}");
+            menus.add(menu);
+        }
+        when(menuRepository.findStoreMenus()).thenReturn(menus);
+        when(optionService.refreshMenuOptions("active", menus.get(1))).thenReturn(true); // 연속 실패가 끊긴다
+        for (int index : new int[] {0, 2, 3, 4}) {
+            when(optionService.refreshMenuOptions("active", menus.get(index)))
+                    .thenThrow(new TwosomeStoreException("투썸 응답이 없습니다."));
+        }
+        activateAdminSession();
+
+        assertThatThrownBy(() -> service.refreshMenuOptions(java.time.DayOfWeek.MONDAY))
+                .isInstanceOf(TwosomeStoreException.class);
+        verify(optionService).refreshMenuOptions("active", menus.get(4));
+        verify(optionService, never()).refreshMenuOptions("active", menus.get(5));
+        verify(healthService).record(TwosomeHealthEventType.MENU_OPTION_SYNC_FAIL, false,
+                "메뉴 옵션을 연달아 읽지 못해 중단했습니다. 투썸 응답이 없습니다.");
+    }
+
+    @Test
+    void doesNotReadOptionsWithoutAnAdminSession() {
+        assertThatThrownBy(() -> service.refreshMenuOptions(java.time.DayOfWeek.MONDAY))
+                .isInstanceOf(TwosomeStoreSessionExpiredException.class);
+        verify(menuRepository, never()).findStoreMenus();
+        verify(healthService).record(eq(TwosomeHealthEventType.MENU_OPTION_SYNC_FAIL), eq(false), anyString());
     }
 
     @Test
@@ -515,7 +764,7 @@ class TwosomeStoreIntegrationServiceTest {
     }
 
     private TwosomeCartItemRequest cartItem(String menuCd, List<String> opts, String variantMenuCd) {
-        return new TwosomeCartItemRequest(menuCd, menuCd, "17", 1, opts, variantMenuCd, List.of());
+        return new TwosomeCartItemRequest(menuCd, menuCd, "17", 1, opts, variantMenuCd, List.of(), null, null);
     }
 
     private void activateRepSession() {

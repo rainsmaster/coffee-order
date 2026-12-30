@@ -4,7 +4,6 @@ import com.example.coffeeorder.entity.SuggestionComment;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
-import org.springframework.web.util.HtmlUtils;
 
 import java.time.LocalDateTime;
 
@@ -30,8 +29,8 @@ public class SuggestionCommentResponseDto {
             dto.setContent("삭제된 댓글입니다");
             dto.setAuthor("");
         } else {
-            dto.setContent(sanitize(comment.getContent()));
-            dto.setAuthor(sanitize(comment.getAuthor()));
+            dto.setContent(comment.getContent());
+            dto.setAuthor(comment.getAuthor());
         }
 
         dto.setCreatedAt(comment.getCreatedAt());
@@ -39,7 +38,4 @@ public class SuggestionCommentResponseDto {
         return dto;
     }
 
-    private static String sanitize(String value) {
-        return value != null ? HtmlUtils.htmlEscape(value) : null;
-    }
 }

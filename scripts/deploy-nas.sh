@@ -4,6 +4,7 @@ set -euo pipefail
 COMPOSE_FILE="${COMPOSE_FILE:-$PWD/docker-compose.yml}"
 APP_HEALTH_URL="${APP_HEALTH_URL:-http://host.docker.internal:8888/actuator/health}"
 APP_SMOKE_URL="${APP_SMOKE_URL:-http://host.docker.internal:8888/api/departments}"
+APP_MENU_URL="${APP_MENU_URL:-http://host.docker.internal:8888/api/twosome-menus}"
 OCR_HEALTH_URL="${OCR_HEALTH_URL:-http://host.docker.internal:8090/health}"
 MYSQL_DATABASE="${MYSQL_DATABASE:-coffee_order}"
 MYSQL_USER="${MYSQL_USER:-coffee}"
@@ -119,8 +120,9 @@ if ! wait_for_url "$APP_HEALTH_URL" '"status":"UP"' 36; then
   exit 1
 fi
 
-if ! wait_for_url "$APP_SMOKE_URL" '[' 6; then
-  echo 'Department API smoke check failed.' >&2
+# 응답만 오고 목록이 빈 경우도 실패로 본다
+if ! wait_for_url "$APP_SMOKE_URL" '"id":' 6 || ! wait_for_url "$APP_MENU_URL" '"menuCd":' 6; then
+  echo 'Department or menu API smoke check failed.' >&2
   docker logs --tail 100 coffee-order >&2 || true
   rollback
   exit 1

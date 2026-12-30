@@ -2,6 +2,7 @@ package com.example.coffeeorder.controller;
 
 import com.example.coffeeorder.dto.DepartmentDto;
 import com.example.coffeeorder.service.DepartmentService;
+import com.example.coffeeorder.service.RepAuthService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -17,6 +18,7 @@ import java.util.Map;
 public class DepartmentController {
 
     private final DepartmentService departmentService;
+    private final RepAuthService repAuthService;
 
     // 전체 팀 목록 조회
     @GetMapping
@@ -58,6 +60,7 @@ public class DepartmentController {
     // 팀 삭제 (소프트 삭제)
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> delete(@PathVariable Long id) {
+        repAuthService.releaseRepsOfDepartment(id);
         if (departmentService.softDelete(id)) {
             return ResponseEntity.noContent().build();
         }

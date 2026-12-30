@@ -23,12 +23,12 @@ const RepLoginModal = ({ rep, onClose, onSuccess }) => {
   const requestCaptcha = async () => {
     setCaptchaLoading(true);
     setError('');
+    setCaptcha(null); // 한 번 쓴 캡차는 다시 쓸 수 없어, 새로 받지 못해도 남기지 않는다
+    setCaptchaAnswer('');
     try {
-      const response = await repAPI.twosomeCaptcha();
-      setCaptcha(response);
-      setCaptchaAnswer('');
+      setCaptcha(await repAPI.twosomeCaptcha());
     } catch (err) {
-      setError(err.message || '캡차를 불러오지 못했습니다. 잠시 후 다시 시도해주세요.');
+      setError(err.detail || err.message || '캡차를 불러오지 못했습니다. 잠시 후 다시 시도해주세요.');
     } finally {
       setCaptchaLoading(false);
     }
@@ -45,13 +45,18 @@ const RepLoginModal = ({ rep, onClose, onSuccess }) => {
     try {
       const result = await repAPI.login(rep.id, pin);
       localStorage.setItem('repToken', result.token);
+      const session = await repAPI.twosomeSession();
+      if (session.status === 'ACTIVE') {
+        onSuccess(session); // 투썸 연동이 살아 있으면 PIN 확인으로 끝난다
+        return;
+      }
       const me = await repAPI.me();
       setAccount(me);
       setLoginId(me.twosomeId || '');
       setStep('twosome');
       await requestCaptcha();
     } catch (err) {
-      setError(err.message || 'PIN 로그인에 실패했습니다.');
+      setError(err.detail || err.message || 'PIN 로그인에 실패했습니다.');
     } finally {
       setLoading(false);
     }
@@ -72,14 +77,14 @@ const RepLoginModal = ({ rep, onClose, onSuccess }) => {
     try {
       const result = await repAPI.twosomeLogin(captcha.contextId, captchaAnswer, loginId.trim(), loginPwd);
       if (result.status !== 'SUCCESS') {
-        setError(result.message || '투썸 로그인에 실패했습니다.');
         await requestCaptcha();
+        setError(result.message || '투썸 로그인에 실패했습니다.');
         return;
       }
       onSuccess(result);
     } catch (err) {
-      setError(err.message || '투썸 로그인에 실패했습니다.');
       await requestCaptcha();
+      setError(err.detail || err.message || '투썸 로그인에 실패했습니다.');
     } finally {
       setLoading(false);
     }

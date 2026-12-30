@@ -10,6 +10,9 @@ import './TwosomeOrderTracker.css';
 const PROGRESS_STEPS = ['결제완료', '주문전송', '주문접수', '준비완료', '수령완료'];
 const TERMINAL_CODES = new Set(['60', '80']);
 
+// 투썸 조회 기간이 지난 주문은 다시 확인할 수 없다
+const isInProgress = (order) => !TERMINAL_CODES.has(order.statusCode) && order.displayStatus !== '확인 불가';
+
 const formatDateTime = (value) => {
   if (!value) return null;
   const date = new Date(value);
@@ -32,7 +35,7 @@ const getActiveStep = (order) => {
   return lastEndedIndex < 0 ? 0 : lastEndedIndex + 1;
 };
 
-const TwosomeOrderTracker = ({ selectedRep, onNeedLogin, refreshNonce = 0 }) => {
+const TwosomeOrderTracker = ({ selectedRep, onNeedLogin, refreshNonce = 0, lastReflectedAt }) => {
   const [ownerId, setOwnerId] = useState(null);
   const [ownerLoaded, setOwnerLoaded] = useState(false);
   const [view, setView] = useState(null);
@@ -52,21 +55,20 @@ const TwosomeOrderTracker = ({ selectedRep, onNeedLogin, refreshNonce = 0 }) => 
 
   useEffect(() => {
     let alive = true;
-    setOwnerLoaded(false);
-    setOwnerId(null);
     if (!localStorage.getItem('repToken')) {
+      setOwnerId(null);
       setOwnerLoaded(true);
       return () => { alive = false; };
     }
     repAPI.me().then((me) => {
       if (alive) setOwnerId(me.id);
-    }).catch(() => {
-      if (alive) setOwnerId(null);
+    }).catch((err) => {
+      if (alive && err.message === 'AUTH_FAILED') setOwnerId(null);
     }).finally(() => {
       if (alive) setOwnerLoaded(true);
     });
     return () => { alive = false; };
-  }, []);
+  }, [refreshNonce]); // 대표 로그인 뒤 본인을 다시 확인한다
 
   const applyView = useCallback((nextView) => {
     setView(nextView);
@@ -77,7 +79,7 @@ const TwosomeOrderTracker = ({ selectedRep, onNeedLogin, refreshNonce = 0 }) => 
     }
     setError('');
     const orders = nextView.orders || [];
-    const hasInProgressOrder = orders.some((order) => !TERMINAL_CODES.has(order.statusCode));
+    const hasInProgressOrder = orders.some(isInProgress);
     const receiptOnly = !nextView.observation && !hasInProgressOrder && orders.some((order) =>
       order.statusCode === '60' && order.receiptAvailable && !order.paymentApproved);
     setRefreshDelay(nextView.observation?.status === 'HOLD' ? 15000 : receiptOnly ? 60000 : 3000);
@@ -142,10 +144,21 @@ const TwosomeOrderTracker = ({ selectedRep, onNeedLogin, refreshNonce = 0 }) => 
     return () => { alive = false; };
   }, [selectedRepId, canView, isActive, refresh, refreshNonce, applyView]);
 
+  // 다른 사람이 담은 주문의 결제도 이어서 확인한다. 취소나 변경으로 시각이 되돌아간 것은 새로 담긴 것이 아니다
+  const seenReflectedAt = useRef('');
+  useEffect(() => {
+    if (lastReflectedAt > seenReflectedAt.current) {
+      seenReflectedAt.current = lastReflectedAt;
+      refresh();
+    }
+  }, [lastReflectedAt, refresh]);
+
   const hasActiveWork = Boolean(view?.observation)
-    || Boolean(view?.orders?.some((order) => !TERMINAL_CODES.has(order.statusCode)
+    || Boolean(view?.orders?.some((order) => isInProgress(order)
       || (order.statusCode === '60' && order.receiptAvailable && !order.paymentApproved)));
-  const shouldPoll = canView && isActive && !sessionBlocked && hasActiveWork;
+  // 서버가 담는 중이거나 방금 확인해 건너뛴 경우(refreshSkipped)도 이어서 확인한다
+  const shouldPoll = canView && isActive && !sessionBlocked
+    && (hasActiveWork || Boolean(error) || Boolean(view?.refreshSkipped));
 
   useEffect(() => {
     if (!shouldPoll) return undefined;
@@ -205,7 +218,7 @@ const TwosomeOrderTracker = ({ selectedRep, onNeedLogin, refreshNonce = 0 }) => 
         <div className="order-tracker-login-guide">
           <strong>{selectedRep.name} 대표의 주문은 본인만 조회할 수 있습니다.</strong>
           <p>대표 본인 PIN 로그인 후 실제 주문번호와 준비 상태를 확인할 수 있습니다.</p>
-          <Button label="주문 화면에서 대표 로그인" variant="primary" onClick={onNeedLogin} />
+          <Button label="대표 로그인" variant="primary" onClick={onNeedLogin} />
         </div>
       )}
 
@@ -220,7 +233,7 @@ const TwosomeOrderTracker = ({ selectedRep, onNeedLogin, refreshNonce = 0 }) => 
             </span>
           </div>
           {error && <Banner status="error" title="주문 상태 확인 실패" description={error} />}
-          {sessionBlocked && <Button label="주문 화면에서 대표 로그인" variant="primary" onClick={onNeedLogin} />}
+          {sessionBlocked && <Button label="대표 로그인" variant="primary" onClick={onNeedLogin} />}
           {(view?.observation?.holdReason || view?.status === 'EXPIRED') && (
             <div className="order-tracker-hold">
               <strong>{view?.status === 'EXPIRED' ? '결제 관찰 종료' : '자동 연결 보류'}</strong>

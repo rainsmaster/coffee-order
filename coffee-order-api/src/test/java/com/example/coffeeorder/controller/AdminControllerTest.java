@@ -1,6 +1,7 @@
 package com.example.coffeeorder.controller;
 
 import com.example.coffeeorder.dto.RepAdminItem;
+import com.example.coffeeorder.dto.RepCreateRequest;
 import com.example.coffeeorder.dto.RepTwosomeVerifyResponse;
 import com.example.coffeeorder.dto.TwosomeAutoReloginResult;
 import com.example.coffeeorder.dto.TwosomeSessionResponse;
@@ -12,6 +13,7 @@ import com.example.coffeeorder.exception.TwosomeStoreSessionExpiredException;
 import com.example.coffeeorder.repository.MemberRepository;
 import com.example.coffeeorder.repository.TeamRepository;
 import com.example.coffeeorder.service.AdminAuthService;
+import com.example.coffeeorder.service.RepAuthService;
 import com.example.coffeeorder.service.TwosomeAutoReloginGuard;
 import com.example.coffeeorder.service.TwosomeAutoReloginService;
 import com.example.coffeeorder.service.TwosomeStoreIntegrationService;
@@ -29,6 +31,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
@@ -51,6 +54,8 @@ class AdminControllerTest {
     @Mock
     private TwosomeAutoReloginGuard autoReloginGuard;
     @Mock
+    private RepAuthService repAuthService;
+    @Mock
     private StringRedisTemplate stringRedisTemplate;
     @Mock
     private ValueOperations<String, String> valueOperations;
@@ -60,7 +65,7 @@ class AdminControllerTest {
     @BeforeEach
     void setUp() {
         controller = new AdminController(adminAuthService, memberRepository, teamRepository,
-                integrationService, autoReloginService, autoReloginGuard, stringRedisTemplate);
+                integrationService, autoReloginService, autoReloginGuard, repAuthService, stringRedisTemplate);
         org.mockito.Mockito.lenient().when(stringRedisTemplate.opsForValue()).thenReturn(valueOperations);
     }
 
@@ -81,6 +86,22 @@ class AdminControllerTest {
         assertThat(item.getTwosomeSource()).isEqualTo("RESTORED");
         assertThat(item.isAutoReloginBlocked()).isTrue();
         assertThat(item.getAutoReloginMessage()).isEqualTo("계정 확인 필요");
+    }
+
+    @Test
+    void doesNotMoveARepresentativeToATeamThatAlreadyHasOne() {
+        when(memberRepository.findByIdAndDelYn(7L, "N")).thenReturn(Optional.of(member()));
+        Team taken = new Team();
+        taken.setId(10L);
+        when(teamRepository.findById(10L)).thenReturn(Optional.of(taken));
+        when(memberRepository.existsByTeam_IdAndDelYn(10L, "N")).thenReturn(true);
+        RepCreateRequest request = new RepCreateRequest();
+        request.setName("김대표");
+        request.setTeamId(10L);
+
+        assertThatThrownBy(() -> controller.updateRep(null, 7L, request))
+                .isInstanceOf(IllegalArgumentException.class).hasMessage("이미 대표로 등록된 팀원입니다.");
+        verify(memberRepository, never()).save(any());
     }
 
     @Test
@@ -188,11 +209,11 @@ class AdminControllerTest {
         department.setName("MSA TF");
         Team team = new Team();
         team.setId(9L);
-        team.setName("허규선");
+        team.setName("김대표");
         team.setDepartment(department);
         Member member = new Member();
         member.setId(7L);
-        member.setName("허규선");
+        member.setName("김대표");
         member.setTeam(team);
         member.setPinSetAt(LocalDateTime.now());
         return member;

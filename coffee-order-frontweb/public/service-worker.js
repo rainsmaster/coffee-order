@@ -2,8 +2,6 @@ const STATIC_CACHE_NAME = 'coffee-order-static-v3';
 const DYNAMIC_CACHE_NAME = 'coffee-order-dynamic-v3';
 
 const STATIC_ASSETS = [
-  '/',
-  '/index.html',
   '/offline.html',
   '/manifest.json',
   '/favicon.ico'
@@ -47,7 +45,7 @@ self.addEventListener('fetch', (event) => {
 
   if (url.pathname.startsWith('/api/')) {
     if (API_CACHE_PATTERNS.some((pattern) => pattern.test(url.pathname))) {
-      event.respondWith(staleWhileRevalidateApi(request, event));
+      event.respondWith(networkFirstApi(request, event));
     } else {
       event.respondWith(networkFirstApi(request));
     }
@@ -55,7 +53,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (request.mode === 'navigate' || request.destination === 'document') {
-    event.respondWith(networkFirstDocument(request, event));
+    event.respondWith(networkFirstDocument(request));
     return;
   }
 
@@ -69,9 +67,13 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(networkFirstStatic(request, event));
 });
 
-async function networkFirstApi(request) {
+async function networkFirstApi(request, event) {
   try {
-    return await fetch(request);
+    const networkResponsePromise = fetch(request);
+    if (event) {
+      event.waitUntil(cacheNetworkResponse(networkResponsePromise, DYNAMIC_CACHE_NAME, request));
+    }
+    return await networkResponsePromise;
   } catch (error) {
     const cachedResponse = await caches.match(request);
     if (cachedResponse) {
@@ -84,35 +86,13 @@ async function networkFirstApi(request) {
   }
 }
 
-function staleWhileRevalidateApi(request, event) {
-  const networkResponsePromise = fetch(request);
-  event.waitUntil(
-    networkResponsePromise
-      .then((networkResponse) => {
-        if (networkResponse.ok) {
-          return cacheResponse(DYNAMIC_CACHE_NAME, request, networkResponse);
-        }
-        return undefined;
-      })
-      .catch(() => undefined)
-  );
-
-  return caches.match(request)
-    .then((cachedResponse) => cachedResponse || networkResponsePromise)
-    .catch(() => new Response(
-      JSON.stringify({ error: '오프라인 상태입니다. 네트워크 연결을 확인해주세요.' }),
-      { status: 503, headers: { 'Content-Type': 'application/json' } }
-    ));
-}
-
-function networkFirstDocument(request, event) {
-  const networkResponsePromise = fetch(request, { cache: 'no-store' });
-  event.waitUntil(cacheNetworkResponse(networkResponsePromise, STATIC_CACHE_NAME, '/index.html'));
-
-  return networkResponsePromise.catch(async () => {
-    const cachedResponse = await caches.match('/index.html') || await caches.match('/offline.html');
-    return cachedResponse || new Response('오프라인 상태입니다.', { status: 503 });
-  });
+// 연결 없이는 주문할 수 없고 저장해 둔 화면은 주 파일이 없으면 비어 보이므로, 끊겼을 때는 안내를 보여 준다
+async function networkFirstDocument(request) {
+  try {
+    return await fetch(request, { cache: 'no-store' });
+  } catch (error) {
+    return await caches.match('/offline.html') || new Response('오프라인 상태입니다.', { status: 503 });
+  }
 }
 
 function networkFirstStatic(request, event) {
@@ -144,7 +124,8 @@ async function cacheFirst(request, cacheName, event) {
 function cacheNetworkResponse(networkResponsePromise, cacheName, key) {
   return networkResponsePromise
     .then((networkResponse) => {
-      if (networkResponse.ok) {
+      // 저장하지 말라고 한 응답(투썸이 바꿨지만 서버가 아직 받지 못한 옛 메뉴 사진 등)은 남기지 않는다
+      if (networkResponse.ok && !networkResponse.headers.get('Cache-Control')?.includes('no-store')) {
         return cacheResponse(cacheName, key, networkResponse);
       }
       return undefined;

@@ -39,6 +39,7 @@ public class TwosomePaymentObservationService {
     private static final Duration RECEIPT_RETRY_INTERVAL = Duration.ofMinutes(1);
     private static final Duration OBSERVATION_TIMEOUT = Duration.ofHours(24);
     private static final Duration HOLD_TIMEOUT = Duration.ofMinutes(30);
+    private static final int HISTORY_DAYS = 31;
 
     private final TwosomeStoreIntegrationService integrationService;
     private final TwosomeOrderHistoryParser parser;
@@ -85,6 +86,17 @@ public class TwosomePaymentObservationService {
                 .orElseGet(() -> view(repMemberId, "LOCK_BUSY", "다른 확인 작업이 진행 중입니다.", true)));
     }
 
+    /** 이미 결제가 끝났으면 새 항목이 섞이기 전에 주문을 연결한다. 대표의 장바구니 잠금 안에서 불린다. 실패해도 담기는 계속한다. */
+    public void linkPaidOrderBeforeAdd(Long repMemberId) {
+        try {
+            attemptRepository.findFirstByRepMemberIdAndActiveKeyIsNotNullOrderByIdDesc(repMemberId)
+                    .filter(attempt -> attempt.isBaselineCaptured() && !expireIfNeeded(attempt))
+                    .ifPresent(this::observeActive);
+        } catch (RuntimeException e) {
+            log.warn("Payment check before cart add failed (repMemberId={})", repMemberId, e);
+        }
+    }
+
     public RepTwosomeOrderView getView(Long repMemberId) {
         return view(repMemberId, "IDLE", null, false);
     }
@@ -123,19 +135,33 @@ public class TwosomePaymentObservationService {
     private RepTwosomeOrderView refreshLocked(Long repMemberId) {
         Optional<PaymentAttempt> active = attemptRepository
                 .findFirstByRepMemberIdAndActiveKeyIsNotNullOrderByIdDesc(repMemberId);
+        RepTwosomeOrderView observed = null;
         if (active.isPresent()) {
             if (expireIfNeeded(active.get())) {
                 return view(repMemberId, "EXPIRED", "오래된 결제 관찰을 종료했습니다. 현재 장바구니로 다시 관찰할 수 있습니다.", false);
             }
-            return observeActive(active.get());
+            observed = observeActive(active.get());
         }
         List<ExternalOrder> orders = externalOrderRepository.findTop20ByRepMemberIdOrderByOrderedAtDesc(repMemberId);
-        if (orders.stream().noneMatch(this::needsRefresh)) {
-            return view(repMemberId, "IDLE", null, false);
+        // 방금 연결한 주문은 이미 최신이다
+        if ((observed != null && "LINKED".equals(observed.status())) || orders.stream().noneMatch(this::needsRefresh)) {
+            return observed != null ? observed : view(repMemberId, "IDLE", null, false);
         }
-        List<TwosomeOrderHistory.Summary> summaries = fetchHistory(repMemberId);
-        refreshKnownOrders(repMemberId, summaries, orders);
-        return view(repMemberId, "UPDATED", null, false);
+        if (observed == null) {
+            refreshKnownOrders(repMemberId, fetchHistory(repMemberId), orders);
+            return view(repMemberId, "UPDATED", null, false);
+        }
+        String message = observed.message();
+        try {
+            refreshKnownOrders(repMemberId, fetchHistory(repMemberId), orders);
+        } catch (TwosomeStoreSessionExpiredException e) {
+            throw e;
+        } catch (TwosomeStoreException e) {
+            // 앞서 결제한 주문을 확인하지 못해도 새 결제 관찰 결과는 그대로 알린다
+            log.warn("Known order refresh failed (repMemberId={}): {}", repMemberId, e.getMessage());
+            message = (message != null ? message + " " : "") + "앞서 결제한 주문은 다음 조회에서 다시 확인합니다.";
+        }
+        return view(repMemberId, observed.status(), message, false);
     }
 
     private RepTwosomeOrderView captureBaseline(PaymentAttempt attempt) {
@@ -232,9 +258,7 @@ public class TwosomePaymentObservationService {
             hold(attempt, "다른 매장의 주문은 자동 연결하지 않습니다: " + candidate.storeNm());
             return view(repMemberId, "HOLD", null, false);
         }
-        Optional<ExternalOrder> existing = externalOrderRepository
-                .findByRepMemberIdAndOrdNo(repMemberId, candidate.ordNo());
-        if (existing.isPresent() && attemptOrderRepository.existsByExternalOrderId(existing.get().getId())) {
+        if (isLinked(repMemberId, candidate.ordNo())) {
             attempt.setStatus("ALREADY_LINKED");
             attempt.setActiveKey(null);
             attempt.setHoldReason("다른 결제 시도에 이미 연결된 주문입니다.");
@@ -283,6 +307,11 @@ public class TwosomePaymentObservationService {
         try {
             persistenceService.link(attempt, detail, matchedSnapshot, entriesHash(afterEntries), 1);
         } catch (DataIntegrityViolationException e) {
+            if (!isLinked(repMemberId, candidate.ordNo())) {
+                log.error("Failed to save paid order (repMemberId={}, ordNo={})", repMemberId, candidate.ordNo(), e);
+                hold(attempt, "주문을 저장하지 못해 자동 연결하지 않았습니다.");
+                return view(repMemberId, "HOLD", null, false);
+            }
             attempt.setStatus("ALREADY_LINKED");
             attempt.setActiveKey(null);
             attempt.setHoldReason("다른 작업에서 먼저 연결한 주문입니다.");
@@ -299,6 +328,11 @@ public class TwosomePaymentObservationService {
             message += " 전자영수증은 다음 조회에서 다시 확인합니다.";
         }
         return view(repMemberId, "LINKED", message, false);
+    }
+
+    private boolean isLinked(Long repMemberId, String ordNo) {
+        return externalOrderRepository.findByRepMemberIdAndOrdNo(repMemberId, ordNo)
+                .filter(order -> attemptOrderRepository.existsByExternalOrderId(order.getId())).isPresent();
     }
 
     private void refreshKnownOrders(Long repMemberId, List<TwosomeOrderHistory.Summary> summaries,
@@ -375,7 +409,7 @@ public class TwosomePaymentObservationService {
     private List<TwosomeOrderHistory.Summary> fetchHistory(Long repMemberId) {
         LocalDate today = LocalDate.now();
         JsonNode body = integrationService.getOrderHistory(sessionKey(repMemberId),
-                today.minusDays(31).format(DateTimeFormatter.BASIC_ISO_DATE),
+                today.minusDays(HISTORY_DAYS).format(DateTimeFormatter.BASIC_ISO_DATE),
                 today.plusDays(1).format(DateTimeFormatter.BASIC_ISO_DATE), 1);
         return parser.parseList(body);
     }
@@ -409,7 +443,16 @@ public class TwosomePaymentObservationService {
         return entries;
     }
 
+    /** 투썸 주문내역 조회 기간이 지나 더는 상태를 확인할 수 없는 주문 */
+    private boolean isOutOfHistory(ExternalOrder order) {
+        return order.getOrderedAt() != null
+                && order.getOrderedAt().toLocalDate().isBefore(LocalDate.now().minusDays(HISTORY_DAYS));
+    }
+
     private boolean needsRefresh(ExternalOrder order) {
+        if (isOutOfHistory(order)) {
+            return false;
+        }
         if (!"60".equals(order.getStatusCode()) && !"80".equals(order.getStatusCode())) {
             return true;
         }
@@ -466,6 +509,9 @@ public class TwosomePaymentObservationService {
     private String displayStatus(ExternalOrder order) {
         if ("80".equals(order.getStatusCode())) {
             return "취소완료";
+        }
+        if (!"60".equals(order.getStatusCode()) && isOutOfHistory(order)) {
+            return "확인 불가";
         }
         if ("주문접수".equals(order.getCurrentStep())) {
             return "준비중";

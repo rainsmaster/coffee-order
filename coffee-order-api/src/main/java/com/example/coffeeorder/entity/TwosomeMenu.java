@@ -89,7 +89,7 @@ public class TwosomeMenu {
     @Column(name = "use_fr_dt", length = 8)
     private String useFrDt;
 
-    // 메뉴 상세 페이지 파싱 옵션 데이터 (JSON, 캐시. 메뉴 새로고침 시 무효화)
+    // 메뉴 상세 페이지 파싱 옵션 데이터 (JSON. default_menu_cd 가 바뀌면 비우고, 예약 작업이 주기적으로 다시 읽는다)
     @Column(name = "option_data", columnDefinition = "TEXT")
     private String optionData;
 

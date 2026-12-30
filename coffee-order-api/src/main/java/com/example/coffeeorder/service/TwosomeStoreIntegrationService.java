@@ -31,8 +31,11 @@ import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 
+import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -124,19 +127,29 @@ public class TwosomeStoreIntegrationService {
                 sessionStore.put(sessionKey, session);
             }
 
-            healthService.record(TwosomeHealthEventType.SESSION_RESTORED, true,
-                    "key=" + sessionKey + ", storeNm=" + stored.storeNm());
             log.info("Restored twosome session from redis (key={}, storeNm={}, loggedInAt={})",
                     sessionKey, stored.storeNm(), stored.loggedInAt());
+        }
+    }
+
+    /** 복구한 연동이 살아 있는지 확인한다. 투썸 응답이 느려도 앱이 먼저 뜨도록 기동이 끝난 뒤에 한다. */
+    @EventListener(ApplicationReadyEvent.class)
+    public void rebindRestoredSessions() {
+        sessionStore.forEach((sessionKey, session) -> {
+            if (!"RESTORED".equals(session.getSource())) {
+                return;
+            }
             try {
                 String storeNm = setStoreInfo(session);
+                healthService.record(TwosomeHealthEventType.SESSION_RESTORED, true,
+                        "key=" + sessionKey + ", storeNm=" + storeNm);
                 log.info("Re-bound twosome store on session restore (key={}): {}", sessionKey, storeNm);
             } catch (TwosomeStoreSessionExpiredException e) {
                 expire(sessionKey, session);
             } catch (Exception e) {
                 log.warn("Failed to re-bind store on session restore (key={}): {}", sessionKey, e.getMessage());
             }
-        }
+        });
     }
 
     // ==================== 캡차 / 로그인 ====================
@@ -178,7 +191,7 @@ public class TwosomeStoreIntegrationService {
         StoreSession session;
         synchronized (sessionLock) {
             session = sessionStore.get(request.getContextId());
-            if (session == null || session.isPendingExpired()) {
+            if (session == null || !session.isPending() || session.isPendingExpired()) {
                 return new TwosomeLoginResponse("FAILED", "캡차가 만료되었습니다. 캡차를 새로 발급받아주세요.", null);
             }
         }
@@ -192,7 +205,7 @@ public class TwosomeStoreIntegrationService {
             String message = e.getMessage();
             boolean transientFailure = message != null && (message.contains("네트워크 오류")
                     || message.contains("호출이 중단") || message.contains("HTTP 429")
-                    || message.contains("HTTP 5"));
+                    || message.contains("HTTP 5") || message.contains("해석하지 못했습니다"));
             if (failureCode == null && !transientFailure) {
                 failureCode = "LOGIN_ERROR";
             }
@@ -313,9 +326,11 @@ public class TwosomeStoreIntegrationService {
      * ACTIVE 세션으로 매장 메뉴를 조회해 twosome_menu 테이블을 upsert하고,
      * 직전 데이터와의 diff(신규/가격변동/목록 사라짐/품절)를 리포트한다.
      *
+     * @param allowMassRemoval 판매 중인 메뉴가 절반 넘게 사라져도 반영할지 여부. 자동 갱신은 투썸이
+     *                         목록을 일부만 준 것으로 보고 중단한다
      * @return 저장된 메뉴 수
      */
-    public int refreshStoreMenus() {
+    public int refreshStoreMenus(boolean allowMassRemoval) {
         try {
             StoreSession session = requireActiveSession();
 
@@ -336,12 +351,27 @@ public class TwosomeStoreIntegrationService {
 
             // upsert는 삭제 행까지 조회해 재판매 메뉴를 복구하고, 정리 대상은 현재 활성 행만 비교한다.
             Map<String, TwosomeMenu> beforeByMenuCd = new HashMap<>();
+            Map<String, Integer> pricesBefore = new HashMap<>(); // 아래 upsert가 같은 객체의 가격을 바꾸므로 먼저 옮겨 둔다
             for (TwosomeMenu menu : twosomeMenuRepository.findAll()) {
                 beforeByMenuCd.put(menuKey(menu.getMenuCd(), menu.getMidCd()), menu);
+                pricesBefore.put(menuKey(menu.getMenuCd(), menu.getMidCd()), menu.getSaleAmt());
             }
             Map<String, TwosomeMenu> activeBeforeByMenuCd = new HashMap<>();
             for (TwosomeMenu menu : twosomeMenuRepository.findByDelYnOrderByMidNmAscSortOrdAsc("N")) {
                 activeBeforeByMenuCd.put(menuKey(menu.getMenuCd(), menu.getMidCd()), menu);
+            }
+            Set<String> fetchedCds = new HashSet<>();
+            for (TwosomeMenuItem item : items) {
+                if (item.getMenuCd() != null && !item.getMenuCd().isBlank()) {
+                    fetchedCds.add(menuKey(item.getMenuCd(), item.getMidCd()));
+                }
+            }
+            long missingCount = activeBeforeByMenuCd.keySet().stream()
+                    .filter(key -> !fetchedCds.contains(key)).count();
+            if (!allowMassRemoval && missingCount * 2 > activeBeforeByMenuCd.size()) {
+                throw new TwosomeStoreException(String.format(
+                        "판매 중인 메뉴 %d건 중 %d건이 투썸 목록에 없어 갱신을 중단했습니다. 실제로 바뀐 것이면 관리자 화면에서 직접 새로고침해주세요.",
+                        activeBeforeByMenuCd.size(), missingCount));
             }
 
             List<TwosomeMenu> savedMenus = upsertStoreMenus(items, beforeByMenuCd);
@@ -355,12 +385,6 @@ public class TwosomeStoreIntegrationService {
             List<TwosomeMenu> toClean = new ArrayList<>();
             List<String> cleaned = new ArrayList<>();
             List<String> seasonEnded = new ArrayList<>();
-            Set<String> fetchedCds = new HashSet<>();
-            for (TwosomeMenuItem item : items) {
-                if (item.getMenuCd() != null && !item.getMenuCd().isBlank()) {
-                    fetchedCds.add(menuKey(item.getMenuCd(), item.getMidCd()));
-                }
-            }
             for (TwosomeMenu prev : activeBeforeByMenuCd.values()) {
                 if (fetchedCds.contains(menuKey(prev.getMenuCd(), prev.getMidCd()))) {
                     continue;
@@ -377,7 +401,7 @@ public class TwosomeStoreIntegrationService {
                 twosomeMenuRepository.saveAll(toClean);
             }
 
-            ObjectNode diff = buildMenuRefreshDiff(beforeByMenuCd, items, savedCount, cleaned, seasonEnded);
+            ObjectNode diff = buildMenuRefreshDiff(pricesBefore, items, savedCount, cleaned, seasonEnded);
             saveMenuRefreshDiff(diff);
 
             healthService.record(TwosomeHealthEventType.MENU_SYNC_SUCCESS, true, diffSummary(diff));
@@ -414,6 +438,46 @@ public class TwosomeStoreIntegrationService {
         return prewarmed;
     }
 
+    /**
+     * 저장된 메뉴 옵션을 평일마다 5분의 1씩 다시 읽는다. 그날 읽지 못한 메뉴는 다음 주 같은 요일에 다시 읽는다.
+     * 매장이 쉬는 날에는 상세 화면을 읽지 못할 수 있어 주말은 뺀다.
+     *
+     * @return 옵션이 바뀐 메뉴 수
+     */
+    public int refreshMenuOptions(DayOfWeek weekday) {
+        int changed = 0;
+        int failed = 0;
+        int failedInRow = 0;
+        try {
+            requireActiveSession();
+            for (TwosomeMenu menu : twosomeMenuRepository.findStoreMenus()) {
+                if (menu.getId() % 5 != weekday.getValue() % 5
+                        || menu.getOptionData() == null || menu.getOptionData().isBlank()) {
+                    continue;
+                }
+                try {
+                    if (twosomeMenuOptionServiceProvider.getObject().refreshMenuOptions(ACTIVE_KEY, menu)) {
+                        changed++;
+                    }
+                    failedInRow = 0;
+                } catch (Exception e) {
+                    failed++;
+                    log.warn("Failed to refresh menu options (menuCd={}): {}", menu.getMenuCd(), e.getMessage());
+                    // 세션 만료, 투썸 장애, 화면 구조 변경이면 남은 메뉴도 읽지 못한다. 투썸이 옵션을 모두 없앤 메뉴가 이어져도 멈춘다
+                    if (++failedInRow == 3) {
+                        throw new TwosomeStoreException("메뉴 옵션을 연달아 읽지 못해 중단했습니다. " + e.getMessage(), e);
+                    }
+                }
+            }
+        } catch (TwosomeStoreException e) {
+            healthService.record(TwosomeHealthEventType.MENU_OPTION_SYNC_FAIL, false, e.getMessage());
+            throw e;
+        }
+        healthService.record(TwosomeHealthEventType.MENU_OPTION_SYNC_SUCCESS, true,
+                "변경 " + changed + "건, 읽지 못함 " + failed + "건");
+        return changed;
+    }
+
     /** 최근 메뉴 리프레시 diff 리포트 조회 (없으면 null) */
     public String getMenuRefreshDiff() {
         try {
@@ -441,7 +505,7 @@ public class TwosomeStoreIntegrationService {
                 + ", 품절 " + diff.path("soldOutCount").asInt();
     }
 
-    private ObjectNode buildMenuRefreshDiff(Map<String, TwosomeMenu> before, List<TwosomeMenuItem> items,
+    private ObjectNode buildMenuRefreshDiff(Map<String, Integer> before, List<TwosomeMenuItem> items,
                                             int savedCount, List<String> cleaned, List<String> seasonEnded) {
         ObjectNode diff = objectMapper.createObjectNode();
         diff.put("executedAt", LocalDateTime.now().toString());
@@ -460,14 +524,14 @@ public class TwosomeStoreIntegrationService {
                 continue;
             }
             Integer newPrice = parseSaleAmt(item.getSaleAmt());
-            TwosomeMenu prev = before.get(menuKey(item.getMenuCd(), item.getMidCd()));
-            if (prev == null) {
+            Integer oldPrice = before.get(menuKey(item.getMenuCd(), item.getMidCd()));
+            if (!before.containsKey(menuKey(item.getMenuCd(), item.getMidCd()))) {
                 added.add(item.getMenuCd() + " " + item.getMenuNm());
-            } else if (!java.util.Objects.equals(prev.getSaleAmt(), newPrice)) {
+            } else if (!java.util.Objects.equals(oldPrice, newPrice)) {
                 ObjectNode change = objectMapper.createObjectNode();
                 change.put("menuCd", item.getMenuCd());
                 change.put("menuNm", item.getMenuNm());
-                change.put("oldPrice", prev.getSaleAmt() != null ? prev.getSaleAmt() : -1);
+                change.put("oldPrice", oldPrice != null ? oldPrice : -1);
                 change.put("newPrice", newPrice != null ? newPrice : -1);
                 priceChanged.add(change);
             }
@@ -512,14 +576,7 @@ public class TwosomeStoreIntegrationService {
     // ==================== 장바구니 일괄 담기 ====================
 
     /**
-     * ACTIVE 세션으로 항목별 순차 장바구니 담기 (항목당 0.3초 간격). 관리자 세션 사용.
-     */
-    public TwosomeCartAddResponse addItemsToCart(TwosomeCartAddRequest request) {
-        return addItemsToCart(ACTIVE_KEY, request);
-    }
-
-    /**
-     * 지정 세션으로 항목별 순차 장바구니 담기 (관리자/대표 공통)
+     * 지정 세션으로 항목별 순차 장바구니 담기 (항목당 0.3초 간격)
      */
     public TwosomeCartAddResponse addItemsToCart(String sessionKey, TwosomeCartAddRequest request) {
         try {
@@ -543,7 +600,7 @@ public class TwosomeStoreIntegrationService {
         }
 
         StoreSession session = requireSessionByKey(sessionKey, "투썸 로그인이 필요합니다.");
-        setStoreInfo(session);
+        bindStore(sessionKey, session);
 
         List<TwosomeCartItemResult> results = new ArrayList<>();
         int successCount = 0;
@@ -551,19 +608,37 @@ public class TwosomeStoreIntegrationService {
         List<TwosomeCartItemRequest> items = request.getItems();
         for (int i = 0; i < items.size(); i++) {
             TwosomeCartItemRequest item = items.get(i);
-            TwosomeMenu menu = findMenu(item.getMenuCd(), item.getMidCd());
-            String menuNm = (menu != null) ? menu.getMenuNm() : null;
+            String menuNm = null;
 
             try {
+                TwosomeMenu menu = findMenu(item.getMenuCd(), item.getMidCd());
+                menuNm = (menu != null) ? menu.getMenuNm() : null;
+                String orderCustom = requireAddableOrder(sessionKey, item, menu);
+                String orderVariantMenuCd = item.getVariantMenuCd();
                 validateCartItem(sessionKey, item, menu);
                 List<TwosomeCartItemResponse> beforeCart = getCartItems(sessionKey);
                 String cartInfoJson = buildCartInfoJson(item, menu);
-                TwosomeStoreApiClient.CartAddResult cartResult =
-                        twosomeStoreApiClient.addToCart(session.getContext(), cartInfoJson);
+                TwosomeStoreApiClient.CartAddResult cartResult;
+                try {
+                    cartResult = twosomeStoreApiClient.addToCart(session.getContext(), cartInfoJson);
+                } catch (TwosomeStoreSessionExpiredException e) {
+                    throw e;
+                } catch (TwosomeStoreException e) {
+                    // 응답만 못 받고 담겼을 수 있다. 그대로 다시 담으면 두 잔이 된다
+                    throw new TwosomeStoreException(
+                            e.getMessage() + " 담겼을 수 있으니 실제 장바구니를 확인해주세요.", e);
+                }
 
                 if (cartResult.success()) {
-                    List<TwosomeCartItemResponse> afterCart = getCartItems(sessionKey);
-                    TwosomeCartItemResponse zeroPriced = findNewZeroPricedItem(beforeCart, afterCart, item);
+                    TwosomeCartItemResponse zeroPriced = null;
+                    String caution = null;
+                    try {
+                        zeroPriced = findNewZeroPricedItem(beforeCart, getCartItems(sessionKey), item);
+                    } catch (TwosomeStoreException e) {
+                        // 담기는 끝났다. 실패로 알리면 사용자가 다시 담으므로 0원 확인만 건너뛴다
+                        log.warn("Cart check after add failed (sessionKey={}): {}", sessionKey, e.getMessage());
+                        caution = "담았지만 가격을 확인하지 못했습니다. 실제 장바구니에서 가격을 확인해주세요.";
+                    }
                     if (zeroPriced != null) {
                         boolean removed = twosomeStoreApiClient.deleteCartItem(
                                 session.getContext(), zeroPriced.getCartNo(), zeroPriced.getCartDtlNo());
@@ -571,9 +646,14 @@ public class TwosomeStoreIntegrationService {
                                 removed
                                         ? "가격이 0원으로 확인되어 담은 항목을 자동 제거했습니다. 옵션을 다시 선택해주세요."
                                         : "가격이 0원으로 확인되었습니다. 투썸 장바구니에서 해당 항목을 직접 제거해주세요."));
+                    } else if (item.getOrderId() != null && orderRepository.markReflected(item.getOrderId(), menu.getId(),
+                            orderVariantMenuCd, joinOpts(item), orderCustom, item.getCartReflectedAt(),
+                            item.getVariantMenuCd(), repMemberId(sessionKey), LocalDateTime.now()) == 0) {
+                        results.add(new TwosomeCartItemResult(menuNm, item.getMenuCd(), false,
+                                "담는 사이 주문이 바뀌거나 취소됐거나 다른 대표가 먼저 담았습니다. 실제 장바구니에서 이 항목을 빼주세요."));
                     } else {
                         successCount++;
-                        results.add(new TwosomeCartItemResult(menuNm, item.getMenuCd(), true, "담기 완료"));
+                        results.add(new TwosomeCartItemResult(menuNm, item.getMenuCd(), true, caution));
                     }
                 } else {
                     String message = (cartResult.resultMsg() != null && !cartResult.resultMsg().isBlank())
@@ -590,6 +670,12 @@ public class TwosomeStoreIntegrationService {
                 break;
             } catch (TwosomeStoreException e) {
                 results.add(new TwosomeCartItemResult(menuNm, item.getMenuCd(), false, e.getMessage()));
+            } catch (RuntimeException e) {
+                // 한 건의 DB 오류로 앞에서 담은 결과까지 잃지 않게 한다
+                log.error("Cart add failed unexpectedly (sessionKey={}, menuCd={}, orderId={})",
+                        sessionKey, item.getMenuCd(), item.getOrderId(), e);
+                results.add(new TwosomeCartItemResult(menuNm, item.getMenuCd(), false,
+                        "처리 중 오류가 났습니다. 다시 담기 전에 실제 장바구니를 확인해주세요."));
             }
 
             if (i < items.size() - 1) {
@@ -605,15 +691,8 @@ public class TwosomeStoreIntegrationService {
     // ==================== 장바구니 조회 / 수정 / 삭제 ====================
 
     /**
-     * ACTIVE 세션으로 투썸 장바구니 목록 조회.
+     * 지정 세션으로 투썸 장바구니 목록 조회.
      * 응답 필드명은 실측 불가로 복수 후보에서 추출한다 (MENU_CD/MENU_NM/CART_NO 등).
-     */
-    public List<TwosomeCartItemResponse> getCartItems() {
-        return getCartItems(ACTIVE_KEY);
-    }
-
-    /**
-     * 지정 세션으로 투썸 장바구니 목록 조회 (관리자/대표 공통)
      */
     public List<TwosomeCartItemResponse> getCartItems(String sessionKey) {
         StoreSession session = requireSessionByKey(sessionKey, "투썸 로그인이 필요합니다.");
@@ -657,7 +736,7 @@ public class TwosomeStoreIntegrationService {
     }
 
     /**
-     * 장바구니 항목의 퍼스널 옵션(커스텀) 명세 조회 (읽기 전용, 관리자/대표 공통)
+     * 장바구니 항목의 퍼스널 옵션(커스텀) 명세 조회 (읽기 전용)
      */
     public JsonNode getCartCustomList(String sessionKey, String cartNo, String cartDtlNo) {
         StoreSession session = requireSessionByKey(sessionKey, "투썸 로그인이 필요합니다.");
@@ -677,21 +756,14 @@ public class TwosomeStoreIntegrationService {
     }
 
     /**
-     * 장바구니 항목 1건 삭제
-     */
-    public void removeCartItem(String cartNo, String cartDtlNo) {
-        removeCartItem(ACTIVE_KEY, cartNo, cartDtlNo);
-    }
-
-    /**
-     * 지정 세션의 장바구니 항목 1건 삭제 (관리자/대표 공통)
+     * 지정 세션의 장바구니 항목 1건 삭제
      */
     public void removeCartItem(String sessionKey, String cartNo, String cartDtlNo) {
         StoreSession session = requireSessionByKey(sessionKey, "투썸 로그인이 필요합니다.");
         try {
             boolean deleted = twosomeStoreApiClient.deleteCartItem(session.getContext(), cartNo, cartDtlNo);
             if (!deleted) {
-                throw new TwosomeStoreException("장바구니 항목 삭제를 투썸 서버가 거부했습니다.");
+                throw new TwosomeStoreException("투썸 장바구니에서 지워지지 않았거나 결과를 확인하지 못했습니다.");
             }
             touchAndPersist(session);
             healthService.record(TwosomeHealthEventType.CART_ADD_SUCCESS, true,
@@ -709,16 +781,9 @@ public class TwosomeStoreIntegrationService {
     }
 
     /**
-     * 장바구니 전체 비우기. 항목당 0.3초 간격 순차 삭제.
+     * 지정 세션의 장바구니 전체 비우기. 항목당 0.3초 간격 순차 삭제.
      *
      * @return 삭제한 항목 수
-     */
-    public int clearCart() {
-        return clearCart(ACTIVE_KEY);
-    }
-
-    /**
-     * 지정 세션의 장바구니 전체 비우기. 항목당 0.3초 간격 순차 삭제.
      */
     public int clearCart(String sessionKey) {
         List<TwosomeCartItemResponse> items = getCartItems(sessionKey);
@@ -737,13 +802,6 @@ public class TwosomeStoreIntegrationService {
     }
 
     /**
-     * 장바구니 항목 수량 조정. 투썸에 수량 변경 API가 없으므로 삭제 + 재담기로 처리.
-     */
-    public void adjustCartItemQty(String cartNo, TwosomeCartQtyAdjustRequest request) {
-        adjustCartItemQty(ACTIVE_KEY, cartNo, request);
-    }
-
-    /**
      * 지정 세션의 장바구니 항목 수량 조정. 투썸에 수량 변경 API가 없으므로 삭제 + 재담기로 처리.
      * 메뉴 코드는 장바구니에 담긴 값을 그대로 쓰고, MID_CD가 없을 때만 로컬 메뉴에서 채운다.
      * 담긴 MENU_CD는 이미 변형 코드라 변형 코드를 다시 조회하면 실패한다.
@@ -758,6 +816,10 @@ public class TwosomeStoreIntegrationService {
                 .findFirst()
                 .orElseThrow(() -> new TwosomeStoreException(
                         "그사이 장바구니가 바뀌어 항목을 찾지 못했습니다."));
+        if (request.getExpectedQty() != null && request.getExpectedQty() != item.getQty()) {
+            throw new TwosomeStoreException("그사이 장바구니 수량이 " + item.getQty()
+                    + "개로 바뀌어 수량을 바꾸지 않았습니다. 지금 수량을 확인한 뒤 다시 눌러주세요.");
+        }
         // 판매불가 항목은 삭제하면 다시 담을 수 없다 (화면의 판매불가 표시와 같은 기준)
         if ("Y".equals(item.getOrdStopYn()) || "N".equals(item.getOrdAbleYn())
                 || (item.getNotSaleMsg() != null && !item.getNotSaleMsg().isBlank())) {
@@ -769,11 +831,14 @@ public class TwosomeStoreIntegrationService {
 
         // 재담기 준비가 끝난 뒤에만 삭제한다 (삭제 실패 시 재담기하지 않음)
         String upMenuCd = item.getUpMenuCd() != null ? item.getUpMenuCd() : item.getMenuCd();
-        String cartInfoJson = buildCartInfoJson(new TwosomeCartItemRequest(
-                upMenuCd, upMenuCd, item.getMidCd(), request.getQty(), null, item.getMenuCd(), request.getCstmInfo()),
-                findMenu(upMenuCd, item.getMidCd()));
+        TwosomeMenu menu = findMenu(upMenuCd, item.getMidCd());
+        TwosomeCartItemRequest line = new TwosomeCartItemRequest(
+                upMenuCd, upMenuCd, item.getMidCd(), request.getQty(), null, item.getMenuCd(), request.getCstmInfo(), null, null);
+        String cartInfoJson = buildCartInfoJson(line, menu);
+        line.setQty(item.getQty());
+        String originalJson = buildCartInfoJson(line, menu);
         StoreSession session = requireSessionByKey(sessionKey, "투썸 로그인이 필요합니다.");
-        setStoreInfo(session);
+        bindStore(sessionKey, session);
         removeCartItem(sessionKey, cartNo, request.getCartDtlNo());
 
         // 여기부터 실패하면 이 줄이 통째로 빠졌을 수 있다
@@ -782,6 +847,12 @@ public class TwosomeStoreIntegrationService {
             TwosomeStoreApiClient.CartAddResult cartResult =
                     twosomeStoreApiClient.addToCart(session.getContext(), cartInfoJson);
             if (!cartResult.success()) {
+                log.warn("Cart quantity change rejected (sessionKey={}, menuCd={}, qty={}, resultCd={}): {}", sessionKey,
+                        item.getMenuCd(), request.getQty(), cartResult.resultCd(), cartResult.resultMsg());
+                // 거절이 확실할 때만 원래 수량으로 되돌린다. 통신 오류는 담겼을 수 있어 다시 담지 않는다
+                if (twosomeStoreApiClient.addToCart(session.getContext(), originalJson).success()) {
+                    lost = "수량을 바꾸지 못해 원래 " + item.getQty() + "개로 되돌렸습니다. ";
+                }
                 String message = (cartResult.resultMsg() != null && !cartResult.resultMsg().isBlank())
                         ? cartResult.resultMsg()
                         : "수량 조정 재담기 실패 (resultCd=" + cartResult.resultCd() + ")";
@@ -938,15 +1009,13 @@ public class TwosomeStoreIntegrationService {
 
     /**
      * 옵션 조회에 사용할 세션 key 결정: 지정 대표(memberId) 세션이 ACTIVE면 대표, 아니면 관리자 세션.
-     * 둘 다 없으면 TwosomeStoreSessionExpiredException("투썸 로그인이 필요합니다.")
      */
     public String resolveOptionSessionKey(Long repMemberId) {
         if (repMemberId != null
                 && "ACTIVE".equals(getSessionStatus(repKey(repMemberId)).getStatus())) {
             return repKey(repMemberId);
         }
-        requireActiveSession();
-        return ACTIVE_KEY;
+        return ACTIVE_KEY; // 세션은 실제로 투썸을 부르는 메서드가 확인한다. DB 에 저장된 옵션은 세션 없이도 준다
     }
 
     JsonNode getOrderHistory(String sessionKey, String startDate, String endDate, int pageNum) {
@@ -1144,6 +1213,16 @@ public class TwosomeStoreIntegrationService {
         return ACTIVE_KEY.equals(sessionKey) ? "관리자" : "대표";
     }
 
+    /** 담기 전과, 수량 변경에서 지우기 전에 매장을 다시 지정한다. 여기서 만료가 확인돼도 다른 호출처럼 세션을 만료로 바꾼다 */
+    private void bindStore(String sessionKey, StoreSession session) {
+        try {
+            setStoreInfo(session);
+        } catch (TwosomeStoreSessionExpiredException e) {
+            expire(sessionKey, session);
+            throw e;
+        }
+    }
+
     private String setStoreInfo(StoreSession session) {
         String storeNm = twosomeStoreApiClient.setStoreInfo(
                 session.getContext(), STORE_CD, STORE_LAT, STORE_LONGI);
@@ -1172,8 +1251,20 @@ public class TwosomeStoreIntegrationService {
                 session.getStoreNm(),
                 session.getLoginId(),
                 session.getLoggedInAt() != null ? session.getLoggedInAt() : LocalDateTime.now()));
+
+        // 저장하는 사이 로그아웃하거나 새로 로그인했으면 그 상태를 따른다
+        StoreSession current;
+        synchronized (sessionLock) {
+            current = sessionStore.get(sessionKey);
+        }
+        if (current == null) {
+            sessionRedisStore.delete(sessionKey);
+        } else if (current != session) {
+            persistSession(current);
+        }
     }
 
+    /** 저장된 기록은 지우지 않는다. 남아 있어야 재시작한 뒤에도 자동 재로그인 대상이 된다. */
     private void expire(String sessionKey, StoreSession session) {
         synchronized (sessionLock) {
             if (sessionStore.get(sessionKey) != session) {
@@ -1181,7 +1272,6 @@ public class TwosomeStoreIntegrationService {
             }
             session.setStatus(SessionStatus.EXPIRED);
         }
-        sessionRedisStore.delete(sessionKey);
         log.info("Twosome session expired (key={})", sessionKey);
     }
 
@@ -1200,6 +1290,45 @@ public class TwosomeStoreIntegrationService {
                 .orElse(null);
     }
 
+    /**
+     * 화면이 읽은 뒤 담겼거나 바뀐 주문, 이미 결제한 주문, 대표와 부서가 다른 주문은 담지 않는다.
+     * 같은 대표의 장바구니 잠금 안에서 불린다.
+     *
+     * @return 담은 뒤에도 그대로인지 비교할 주문의 퍼스널 옵션 원문. 팀 주문이 아니거나 메뉴를 찾지 못했으면 null
+     */
+    private String requireAddableOrder(String sessionKey, TwosomeCartItemRequest item, TwosomeMenu menu) {
+        if (item.getOrderId() == null || menu == null) {
+            return null;
+        }
+        return orderRepository.findAddableCustom(
+                        item.getOrderId(), menu.getId(), item.getVariantMenuCd(), joinOpts(item),
+                        item.getCartReflectedAt(), repMemberId(sessionKey))
+                .filter(saved -> isSameCustom(saved, item))
+                .orElseThrow(() -> new TwosomeStoreException(
+                        "이미 담았거나 결제했거나 내용이 바뀌었거나 대표와 부서가 다른 주문이라 담지 않았습니다. 새로고침 후 확인해주세요."));
+    }
+
+    /** 주문의 variantOpts 와 같은 형식 */
+    private static String joinOpts(TwosomeCartItemRequest item) {
+        return item.getOpts() == null ? "" : String.join(",", item.getOpts());
+    }
+
+    private boolean isSameCustom(String saved, TwosomeCartItemRequest item) {
+        try {
+            JsonNode savedOptions = objectMapper.readTree(saved.isBlank() ? "[]" : saved);
+            JsonNode requestedOptions = objectMapper.valueToTree(item.getCstmInfo());
+            return savedOptions.isEmpty() && requestedOptions.isEmpty() || savedOptions.equals(requestedOptions);
+        } catch (JsonProcessingException e) {
+            log.warn("Failed to read saved personal options (orderId={}): {}", item.getOrderId(), e.getOriginalMessage());
+            return false;
+        }
+    }
+
+    private static Long repMemberId(String sessionKey) {
+        return sessionKey.startsWith(REP_KEY_PREFIX) ? Long.valueOf(sessionKey.substring(REP_KEY_PREFIX.length())) : null;
+    }
+
+    /** 담을 수 있는 메뉴와 옵션인지 확인한다. 투썸 연동이 없을 때 저장한 주문은 변형 코드가 비어 있어 여기서 채운다. */
     private void validateCartItem(String sessionKey, TwosomeCartItemRequest item, TwosomeMenu menu) {
         if (menu == null) {
             throw new TwosomeStoreException("메뉴 정보를 찾을 수 없습니다. 메뉴를 새로고침한 뒤 다시 선택해주세요.");
@@ -1211,12 +1340,17 @@ public class TwosomeStoreIntegrationService {
                     ? options.getMessage()
                     : "옵션 정보를 확인하지 못해 장바구니에 담을 수 없습니다.");
         }
+        String variantMenuCd = item.getVariantMenuCd();
+        boolean hasVariant = variantMenuCd != null && !variantMenuCd.isBlank();
         if (options.getGroups() == null || options.getGroups().isEmpty()) {
+            // 옵션이 없으면 아래 조합 확인을 거치지 않으므로, 다른 메뉴의 코드가 실려 왔는지 여기서 본다
+            if (hasVariant && !variantMenuCd.equals(menu.getDefaultMenuCd()) && !variantMenuCd.equals(menu.getMenuCd())) {
+                throw new TwosomeStoreException("메뉴와 맞지 않는 옵션 코드라 담지 않았습니다. 메뉴를 다시 선택해주세요.");
+            }
             return;
         }
-        if (item.getVariantMenuCd() == null || item.getVariantMenuCd().isBlank()
-                || item.getOpts() == null || item.getOpts().isEmpty()) {
-            throw new TwosomeStoreException("옵션과 변형 메뉴 코드가 없어 장바구니에 담을 수 없습니다. 모든 옵션을 선택해주세요.");
+        if (item.getOpts() == null || item.getOpts().isEmpty()) {
+            throw new TwosomeStoreException("옵션 정보가 없어 장바구니에 담을 수 없습니다. 모든 옵션을 선택해주세요.");
         }
         for (TwosomeMenuOptionsResponse.OptionGroup group : options.getGroups()) {
             boolean selected = group.getOptions() != null && group.getOptions().stream()
@@ -1228,10 +1362,11 @@ public class TwosomeStoreIntegrationService {
         TwosomeVariantResolveResponse resolved = optionService.resolveVariant(sessionKey,
                 new TwosomeVariantResolveRequest(item.getMenuCd(), item.getOpts()));
         if (resolved == null || resolved.getVariantMenuCd() == null
-                || !resolved.getVariantMenuCd().equals(item.getVariantMenuCd())
+                || hasVariant && !resolved.getVariantMenuCd().equals(variantMenuCd)
                 || resolved.getPrice() == null || resolved.getPrice() <= 0) {
             throw new TwosomeStoreException("옵션 조합 또는 가격이 올바르지 않아 장바구니에 담을 수 없습니다. 옵션을 다시 선택해주세요.");
         }
+        item.setVariantMenuCd(resolved.getVariantMenuCd());
     }
 
     private TwosomeCartItemResponse findNewZeroPricedItem(

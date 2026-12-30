@@ -21,10 +21,12 @@ pipeline {
             steps {
                 checkout scm
                 script {
-                    env.IMAGE_TAG = sh(
+                    def commit = sh(
                         script: 'git rev-parse --short=12 HEAD',
                         returnStdout: true
                     ).trim()
+                    // 같은 커밋을 다시 빌드해도 운영 중인 이미지(되돌릴 대상)를 덮어쓰지 않게 빌드 번호를 붙인다
+                    env.IMAGE_TAG = "${commit}-${env.BUILD_NUMBER}"
                     env.APP_IMAGE = "coffee-order-svc:${env.IMAGE_TAG}"
                     env.OCR_IMAGE = "coffee-order-ocr:${env.IMAGE_TAG}"
                 }

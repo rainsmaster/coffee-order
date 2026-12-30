@@ -43,11 +43,11 @@ const customOptions = {
   ],
 };
 
-const Harness = () => {
+const Harness = ({ options = customOptions }) => {
   const [selected, setSelected] = useState({ qty: {}, choices: {} });
   return (
     <>
-      <CustomOptionsPanel customOptions={customOptions} selectedCustom={selected} onChange={setSelected} />
+      <CustomOptionsPanel customOptions={options} selectedCustom={selected} onChange={setSelected} />
       <output data-testid="selection">{JSON.stringify(selected)}</output>
     </>
   );
@@ -74,6 +74,23 @@ test('드리즐은 체크박스 두 개만 보이고 체크하면 보통이 선�
   fireEvent.click(caramelToggle);
   expect(screen.queryByRole('radio', { name: '드리즐보통' })).not.toBeInTheDocument();
   expect(selection().choices).toEqual({});
+});
+
+test('기본값이 없는 옵션은 세부 옵션을 고를 때까지 반영되지 않는다고 알린다', () => {
+  const syrup = { ...caramel, defaultChoiceKey: undefined };
+  render(<Harness options={{
+    menuCd: '10101030', choiceGroups: [syrup],
+    categories: [{ categoryKey: '9004', categoryName: '드리즐', qtyItems: [], choiceGroups: [syrup] }],
+  }} />);
+  fireEvent.click(screen.getByRole('button', { name: '드리즐' }));
+
+  fireEvent.click(screen.getByRole('checkbox', { name: '카라멜드리즐' }));
+  expect(selection().choices).toEqual({});
+  expect(screen.getByText('세부 옵션을 선택해야 주문에 반영됩니다.')).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('radio', { name: '드리즐적게' }));
+  expect(selection().choices).toEqual({ '9004-10': '9004-10-30' });
+  expect(screen.queryByText('세부 옵션을 선택해야 주문에 반영됩니다.')).not.toBeInTheDocument();
 });
 
 test('우유와 식물성 음료는 서로 배타적으로 선택된다', () => {
